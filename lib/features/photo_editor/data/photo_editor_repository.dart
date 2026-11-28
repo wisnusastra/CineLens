@@ -130,7 +130,7 @@ class PhotoEditorRepository {
   Future<String> exportVideo({
     required String path,
     required Map<String, dynamic> payload,
-    int fps = 30,
+    int fps = 0,
   }) async {
     final exported = await _channel.invokeMethod<String>(
       'editorExportVideo',

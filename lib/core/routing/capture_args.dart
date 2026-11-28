@@ -18,11 +18,11 @@ class CapturedPreviewArgs {
 
   const CapturedPreviewArgs.photo({
     required Uint8List this.imageBytes,
+    this.imageFilePath,
     required this.tone,
     required this.intensity,
     required this.isAnamorphic,
   })  : mediaType = MediaCaptureType.photo,
-        imageFilePath = null,
         videoFilePath = null;
 
   /// Same as [CapturedPreviewArgs.photo] but reads the still from disk, which

@@ -1054,9 +1054,14 @@ class CinemaCameraRepository {
     final source = File(sourcePath);
     if (await source.exists()) {
       if (source.absolute.path != target.absolute.path) {
-        final isTempRec = sourcePath.contains('/tmp/') ||
-            sourcePath.contains('CINELENS_REC_') ||
-            sourcePath.contains('cinelens_');
+        final tempDir = await getTemporaryDirectory();
+        final isInMediaDir =
+            sourcePath.contains('/${AppConstants.mediaFolderName}/') ||
+                sourcePath.contains('\\${AppConstants.mediaFolderName}\\');
+        final isTempRec = !isInMediaDir &&
+            (sourcePath.startsWith(tempDir.path) ||
+                sourcePath.contains('/tmp/') ||
+                sourcePath.contains('/Caches/'));
         if (isTempRec) {
           try {
             // Instant 0-byte move on APFS — zero duplicate storage in /tmp!
@@ -1178,19 +1183,21 @@ class CinemaCameraRepository {
     }
   }
 
-  /// Sweeps orphaned `CINELENS_REC_*.mov` temporary recordings in `/tmp` older
-  /// than 5 minutes (e.g. left over from earlier versions or interrupted takes).
+  /// Sweeps orphaned CineLens temporary recordings/exports in `/tmp` older
+  /// than 10 minutes (e.g. left over from earlier versions or interrupted takes).
   Future<void> cleanupStaleTempRecordings() async {
     try {
       final tempDir = await getTemporaryDirectory();
       if (!await tempDir.exists()) return;
-      final cutoff = DateTime.now().subtract(const Duration(minutes: 5));
+      final cutoff = DateTime.now().subtract(const Duration(minutes: 10));
       await for (final entity in tempDir.list(followLinks: false)) {
         if (entity is! File) continue;
         final name = entity.path.split(RegExp(r'[/\\]')).last;
-        if (!name.startsWith('CINELENS_REC_') || !name.endsWith('.mov')) {
-          continue;
-        }
+        final isCineLensTemp = (name.startsWith('CINELENS_REC_') ||
+                name.startsWith('CINELENS_PRORES_') ||
+                name.startsWith('CINELENS_EDIT_')) &&
+            name.endsWith('.mov');
+        if (!isCineLensTemp) continue;
         try {
           final stat = await entity.stat();
           if (stat.modified.isBefore(cutoff)) {

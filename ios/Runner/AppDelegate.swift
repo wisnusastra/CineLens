@@ -3456,8 +3456,9 @@ final class ExportProgressReporter {
     let asset = AVURLAsset(url: URL(fileURLWithPath: path))
     let outputURL = FileManager.default.temporaryDirectory
       .appendingPathComponent(
-        "CINELENS_EDIT_\(Int(Date().timeIntervalSince1970)).mov"
+        "CINELENS_EDIT_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).mov"
       )
+    try? FileManager.default.removeItem(at: outputURL)
     let done = ReplyOnce(result)
 
     Task {
@@ -12493,7 +12494,7 @@ final class NativeCinemaCameraEngine: NSObject,
     lastWrittenVideoPTS = nil
     let prefix = proRes ? "CINELENS_PRORES_" : "CINELENS_REC_"
     recordURL = FileManager.default.temporaryDirectory
-      .appendingPathComponent("\(prefix)\(Int(Date().timeIntervalSince1970)).mov")
+      .appendingPathComponent("\(prefix)\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).mov")
     recordWriter = nil
     recordVideoInput = nil
     recordAdaptor = nil

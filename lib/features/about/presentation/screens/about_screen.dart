@@ -12,7 +12,7 @@ class AboutScreen extends StatelessWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.8.1 PRO';
+  static const String appVersion = '3.8.2 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -46,8 +46,25 @@ class AboutScreen extends StatelessWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.8.1 PRO',
+        version: 'v3.8.2 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Total Error Preview Video (-17913) & GalException Apple Photos: setelah 0-byte APFS move dari /tmp/ ke Galeri CineLens, path final yang valid (`stored.path`) kini diteruskan konsisten ke Apple Photos maupun layar Preview Video (HEVC & ProRes)',
+                'Proteksi Path Temp `storeVideo()` & Sweep Menyeluruh: pindahkan hanya file dari folder sementara iOS (tidak pernah menyentuh file asli di `Documents/cinelens_media`), plus sapu sisa `CINELENS_REC_`, `CINELENS_PRORES_`, dan `CINELENS_EDIT_`',
+                'Fix Video Editor Memaksa 30fps: export & Batch Edit video kini menjaga frame rate asli klip (24fps tetap murni 24fps, 60fps tetap 60fps) + nama file unik UUID anti-tabrakan ekspor beruntun',
+                'Tombol EDIT & Info EXIF (i) kini langsung tersedia di layar Preview tepat setelah memotret tanpa harus keluar ke Galeri dulu',
+              ]
+            : const [
+                'Fixed Video Preview (-17913) & Apple Photos GalException after Stop Recording: all HEVC & ProRes stop flows now pass the final moved `stored.path` into both Apple Photos (`Gal.putVideo`) and `CapturedPreviewScreen`',
+                'Hardened `storeVideo()` temp-file guard (never touches existing files inside `Documents/cinelens_media`) + expanded startup temp cleanup to cover `CINELENS_REC_`, `CINELENS_PRORES_`, and `CINELENS_EDIT_`',
+                'Fixed Gallery Video Editor & Batch Edit forcing 30fps on 24fps/60fps clips: now preserves true native source frame rate (`fps: 0`) + UUID-unique temp filenames to prevent consecutive export collisions',
+                'Enabled instant EDIT & (i) EXIF Specs actions on the post-capture Photo Preview screen by passing `filePath` directly into `CapturedPreviewArgs.photo`',
+              ],
+      ),
+      (
+        version: 'v3.8.1 PRO',
+        tag: 'HARDWARE',
         items: isId
             ? const [
                 'Audit Hardware Langsung iPhone 14 Pro Max (4 Perbaikan Storage, Galeri, Baterai & Audio):',

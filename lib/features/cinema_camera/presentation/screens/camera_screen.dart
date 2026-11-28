@@ -2182,6 +2182,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         '/preview',
         extra: CapturedPreviewArgs.photo(
           imageBytes: result.bytes,
+          imageFilePath: result.filePath,
           tone: state.selectedTone,
           intensity: state.intensity,
           isAnamorphic: state.isAnamorphicRatio,

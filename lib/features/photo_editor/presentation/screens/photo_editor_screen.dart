@@ -1015,7 +1015,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         final path = await repository.exportVideo(
           path: widget.args.path,
           payload: payload,
-          fps: 30,
+          fps: 0,
         );
         final media = await camera.storeVideo(
           sourcePath: path,

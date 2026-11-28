@@ -29,9 +29,10 @@ class VideoStopResult {
 /// Outcome of a still capture. [bytes] is always safe to preview.
 class PhotoCaptureResult {
   final Uint8List bytes;
+  final String? filePath;
   final String? warning;
 
-  const PhotoCaptureResult({required this.bytes, this.warning});
+  const PhotoCaptureResult({required this.bytes, this.filePath, this.warning});
 }
 
 final cinemaCameraRepositoryProvider = Provider<CinemaCameraRepository>((ref) {
@@ -441,23 +442,25 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   Future<void> _persistProResTake(String path) async {
     final current = state.valueOrNull;
     final repository = ref.read(cinemaCameraRepositoryProvider);
+    var savedPath = path;
 
     if (current != null) {
       try {
-        await repository.storeVideo(
+        final stored = await repository.storeVideo(
           sourcePath: path,
           toneId: current.selectedTone.id,
           toneName: current.selectedTone.name,
           intensity: current.intensity,
           isAnamorphic: current.isAnamorphicRatio,
         );
+        savedPath = stored.path;
       } catch (_) {
         // The gallery index is best effort; the file still exists.
       }
     }
 
     try {
-      await repository.saveVideoToGallery(path);
+      await repository.saveVideoToGallery(savedPath);
     } catch (_) {
       // Apple Photos permission can be denied; the app gallery still has it.
     }
@@ -1982,7 +1985,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           latestGalleryThumbPath: storedPath ?? latest.latestGalleryThumbPath,
         ),
       );
-      return PhotoCaptureResult(bytes: gradedBytes, warning: warning);
+      return PhotoCaptureResult(
+        bytes: gradedBytes,
+        filePath: storedPath,
+        warning: warning,
+      );
     } catch (e) {
       final latest = state.valueOrNull ?? current;
       state = AsyncData(latest.copyWith(isCapturing: false));
@@ -2126,20 +2133,22 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         warning = 'Look gagal dibakar ke ProRes: ${_describeError(error)}';
       }
     }
+    var savedPath = finalPath;
     try {
-      await repository.storeVideo(
+      final stored = await repository.storeVideo(
         sourcePath: finalPath,
         toneId: current.selectedTone.id,
         toneName: current.selectedTone.name,
         intensity: current.intensity,
         isAnamorphic: current.isAnamorphicRatio,
       );
+      savedPath = stored.path;
     } catch (error) {
       warning = 'ProRes tidak masuk galeri CineLens: ${_describeError(error)}';
     }
 
     try {
-      await repository.saveVideoToGallery(finalPath);
+      await repository.saveVideoToGallery(savedPath);
     } catch (error) {
       warning = warning == null
           ? 'Tidak tersimpan ke Apple Photos: ${_describeError(error)}'
@@ -2147,7 +2156,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     }
 
     _writeRecordingStopped();
-    return VideoStopResult(path: finalPath, warning: warning);
+    return VideoStopResult(path: savedPath, warning: warning);
   }
 
   void _writeRecordingStopped() {
@@ -2239,27 +2248,29 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       return null;
     }
 
+    var savedPath = path;
     String? warning;
     try {
-      await repository.storeVideo(
+      final stored = await repository.storeVideo(
         sourcePath: path,
         toneId: current.selectedTone.id,
         toneName: current.selectedTone.name,
         intensity: current.intensity,
         isAnamorphic: current.isAnamorphicRatio,
       );
+      savedPath = stored.path;
     } catch (error) {
       warning = 'Gallery save failed: ${_describeError(error)}';
     }
     try {
-      await repository.saveVideoToGallery(path);
+      await repository.saveVideoToGallery(savedPath);
     } catch (error) {
       warning = warning == null
           ? 'Apple Photos save failed: ${_describeError(error)}'
           : '$warning · Apple Photos failed';
     }
     _writeRecordingStopped();
-    return VideoStopResult(path: path, warning: warning);
+    return VideoStopResult(path: savedPath, warning: warning);
   }
 
   /// Loads the local gallery index. Used by the gallery screen.
