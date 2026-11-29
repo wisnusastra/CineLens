@@ -131,13 +131,19 @@ class _MaskGestureLayerState extends State<_MaskGestureLayer> {
 
         if (_dragHandle == 'start') {
           if (!m.isLinear) {
-            // Move whole radial circle with center handle.
+            // Move whole radial circle with center handle while preserving its radius.
+            final minDx = math.max(-m.startX, -m.endX);
+            final maxDx = math.min(1.0 - m.startX, 1.0 - m.endX);
+            final minDy = math.max(-m.startY, -m.endY);
+            final maxDy = math.min(1.0 - m.startY, 1.0 - m.endY);
+            final dx = delta.dx.clamp(minDx, maxDx);
+            final dy = delta.dy.clamp(minDy, maxDy);
             widget.onChanged?.call(
               m.copyWith(
-                startX: m.startX + delta.dx,
-                startY: m.startY + delta.dy,
-                endX: m.endX + delta.dx,
-                endY: m.endY + delta.dy,
+                startX: m.startX + dx,
+                startY: m.startY + dy,
+                endX: m.endX + dx,
+                endY: m.endY + dy,
               ),
             );
           } else {
@@ -146,17 +152,27 @@ class _MaskGestureLayerState extends State<_MaskGestureLayer> {
         } else if (_dragHandle == 'end') {
           widget.onChanged?.call(m.copyWith(endX: p.dx, endY: p.dy));
         } else {
+          final minDx = math.max(-m.startX, -m.endX);
+          final maxDx = math.min(1.0 - m.startX, 1.0 - m.endX);
+          final minDy = math.max(-m.startY, -m.endY);
+          final maxDy = math.min(1.0 - m.startY, 1.0 - m.endY);
+          final dx = delta.dx.clamp(minDx, maxDx);
+          final dy = delta.dy.clamp(minDy, maxDy);
           widget.onChanged?.call(
             m.copyWith(
-              startX: m.startX + delta.dx,
-              startY: m.startY + delta.dy,
-              endX: m.endX + delta.dx,
-              endY: m.endY + delta.dy,
+              startX: m.startX + dx,
+              startY: m.startY + dy,
+              endX: m.endX + dx,
+              endY: m.endY + dy,
             ),
           );
         }
       },
       onPanEnd: (_) {
+        _dragHandle = null;
+        _lastNorm = null;
+      },
+      onPanCancel: () {
         _dragHandle = null;
         _lastNorm = null;
       },
@@ -261,7 +277,7 @@ class _BlurGuidePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final center = Offset(cx * size.width, cy * size.height);
     final dim = math.min(size.width, size.height);
-    final r = radius * dim * 0.65;
+    final r = radius * dim * 0.75;
     final paint = Paint()
       ..color = AppTheme.cinemaAmber.withValues(alpha: 0.85)
       ..style = PaintingStyle.stroke

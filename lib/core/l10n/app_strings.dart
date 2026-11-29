@@ -43,6 +43,12 @@ class AppStrings {
   String get splitCompare => _t('SPLIT', 'SPLIT');
   String get off => _t('OFF', 'MATI');
   String get on => _t('ON', 'AKTIF');
+  String get skip => _t('SKIP', 'LEWATI');
+  String get start => _t('START', 'MULAI');
+  String get openingNote => _t(
+        'This intro only plays once when opening CineLens for the first time.',
+        'Opening hanya tampil sekali saat pertama kali membuka CineLens.',
+      );
 
   // Camera modes & HUD
   String get photo => _t('PHOTO', 'FOTO');

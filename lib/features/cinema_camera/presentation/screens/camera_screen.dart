@@ -43,6 +43,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   bool _zoomIndicatorVisible = false;
   Timer? _zoomIndicatorTimer;
   double _scaleStartZoom = 1.0;
+  bool _wasPinching = false;
+  bool _evDragLocked = false;
+  double _evDragSlop = 0.0;
   bool _evSliderVisible = false;
   Timer? _evSliderTimer;
   double _evDragAccumulator = 0.0;
@@ -51,6 +54,26 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   int _countdownRemaining = 0;
   Timer? _countdownTimer;
   DateTime _ignoreHardwareShutterUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _cancelCountdown() {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (_countdownRemaining > 0 && mounted) {
+      setState(() => _countdownRemaining = 0);
+    } else {
+      _countdownRemaining = 0;
+    }
+  }
+
+  void _toggleGridSynced(bool haptics) {
+    if (haptics) HapticFeedback.selectionClick();
+    final state = ref.read(cinemaCameraProvider).valueOrNull;
+    final options = ref.read(cameraOptionsProvider);
+    if (state != null && !state.showGrid && options.gridType == GridOverlayType.none) {
+      ref.read(cameraOptionsProvider.notifier).setGridType(GridOverlayType.ruleOfThirds);
+    }
+    _notifier.toggleGrid();
+  }
 
   void _armHardwareShutterCooldown([int ms = 1500]) {
     _ignoreHardwareShutterUntil =
@@ -91,14 +114,29 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
 
     ref.listen<AsyncValue<CinemaCameraState>>(cinemaCameraProvider,
         (prev, next) {
-      final prevTick = prev?.valueOrNull?.hardwareShutterTick ?? 0;
+      final prevState = prev?.valueOrNull;
       final nextState = next.valueOrNull;
-      if (nextState == null || nextState.hardwareShutterTick == prevTick) {
+      if (nextState == null) return;
+
+      // Unlock orientation automatically if recording ended externally (e.g. backgrounding).
+      if (prevState?.isRecordingVideo == true &&
+          !nextState.isRecordingVideo &&
+          _orientationLocked) {
+        unawaited(_unlockOrientation());
+      }
+
+      final prevTick = prevState?.hardwareShutterTick ?? 0;
+      if (nextState.hardwareShutterTick == prevTick) {
         return;
       }
       if (ModalRoute.of(context)?.isCurrent != true) return;
       if (DateTime.now().isBefore(_ignoreHardwareShutterUntil)) return;
-      if (_isTogglingVideo || _isCapturingPhoto) return;
+      if (_isTogglingVideo ||
+          _isCapturingPhoto ||
+          nextState.isProcessingVideo ||
+          nextState.isCapturing) {
+        return;
+      }
       final isVideo = nextState.captureMode.isVideo;
       if (isVideo) {
         _handleVideoToggle(options.hapticFeedback);
@@ -312,10 +350,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 _GlassMiniButton(
                   icon: Icons.grid_3x3_rounded,
                   active: state.showGrid,
-                  onTap: () {
-                    if (haptics) HapticFeedback.selectionClick();
-                    _notifier.toggleGrid();
-                  },
+                  onTap: () => _toggleGridSynced(haptics),
                 ),
                 _GlassMiniButton(
                   icon: _flashIcon(state.flashMode),
@@ -832,6 +867,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           Positioned(
             top: 10,
             left: 10,
+            right: 120,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -968,26 +1004,46 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           _handleFocusTap(details.localPosition, viewport, haptics),
       onLongPressStart: (details) =>
           _handleAeAfLongPress(details.localPosition, viewport, haptics),
-      onScaleStart: (_) {
+      onScaleStart: (details) {
         _scaleStartZoom = state.zoomLevel;
         _evDragAccumulator = state.exposureOffset;
+        _wasPinching = details.pointerCount >= 2;
+        _evDragLocked = false;
+        _evDragSlop = 0.0;
       },
       onScaleUpdate: (details) {
         if (details.pointerCount >= 2) {
+          _wasPinching = true;
+          _evDragLocked = false;
           _flashZoomIndicator();
           _notifier.setZoomLevel(_scaleStartZoom * details.scale);
-        } else if (details.pointerCount == 1 &&
-            !state.manualExposureEnabled &&
-            details.focalPointDelta.dy.abs() > 0.3) {
-          // 1-finger vertical swipe directly adjusts EV exposure (-2.0..+2.0)!
-          final nextEv = (_evDragAccumulator - details.focalPointDelta.dy / 105.0)
-              .clamp(state.minExposure, state.maxExposure);
-          _evDragAccumulator = nextEv;
-          _flashEvSlider();
-          _notifier.setExposureOffset(nextEv);
+        } else if (!_wasPinching &&
+            details.pointerCount == 1 &&
+            !state.manualExposureEnabled) {
+          final dx = details.focalPointDelta.dx.abs();
+          final dy = details.focalPointDelta.dy;
+          if (!_evDragLocked) {
+            if (dy.abs() > dx * 1.3) {
+              _evDragSlop += dy.abs();
+              if (_evDragSlop >= 10.0) {
+                _evDragLocked = true;
+              }
+            }
+          }
+          if (_evDragLocked && dy.abs() > 0.3) {
+            // 1-finger vertical swipe directly adjusts EV exposure (-2.0..+2.0)!
+            final nextEv = (_evDragAccumulator - dy / 105.0)
+                .clamp(state.minExposure, state.maxExposure);
+            _evDragAccumulator = nextEv;
+            _flashEvSlider();
+            _notifier.setExposureOffset(nextEv);
+          }
         }
       },
       onScaleEnd: (_) {
+        _wasPinching = false;
+        _evDragLocked = false;
+        _evDragSlop = 0.0;
         if (_zoomIndicatorVisible) {
           _zoomIndicatorTimer?.cancel();
           _zoomIndicatorTimer = Timer(const Duration(milliseconds: 1200), () {
@@ -1242,10 +1298,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         _GlassMiniButton(
           icon: Icons.grid_3x3_rounded,
           active: state.showGrid,
-          onTap: () {
-            if (haptics) HapticFeedback.selectionClick();
-            _notifier.toggleGrid();
-          },
+          onTap: () => _toggleGridSynced(haptics),
         ),
         const SizedBox(width: 5),
         _GlassMiniButton(
@@ -1275,57 +1328,68 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             }
           },
         ),
-        const Spacer(),
+        const SizedBox(width: 6),
         // Center: Physical Optical Focal-Length Pills (13 · 24 · 35 · 48 · 77mm)
-        if (showLenses)
-          Container(
-            padding: const EdgeInsets.all(2.5),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.56),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white12, width: 0.8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < state.backLenses.length; i++)
-                  GestureDetector(
-                    onTap: state.isRecordingVideo
-                        ? null
-                        : () {
-                            if (haptics) HapticFeedback.selectionClick();
-                            _notifier.switchBackLens(i);
-                          },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 140),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: state.activeBackLensIndex == i ? 7 : 6,
-                        vertical: 4,
-                      ),
+        Expanded(
+          child: showLenses
+              ? Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Container(
+                      padding: const EdgeInsets.all(2.5),
                       decoration: BoxDecoration(
-                        color: state.activeBackLensIndex == i
-                            ? AppTheme.cinemaAmber
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(14),
+                        color: Colors.black.withValues(alpha: 0.56),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: Colors.white12, width: 0.8),
                       ),
-                      child: Text(
-                        state.activeBackLensIndex == i
-                            ? state.backLenses[i].focalLabel
-                            : '${state.backLenses[i].focalMm}',
-                        style: AppTheme.monoStyle(
-                          color: state.activeBackLensIndex == i
-                              ? Colors.black
-                              : Colors.white70,
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < state.backLenses.length; i++)
+                            GestureDetector(
+                              onTap: state.isRecordingVideo
+                                  ? null
+                                  : () {
+                                      if (haptics) {
+                                        HapticFeedback.selectionClick();
+                                      }
+                                      _notifier.switchBackLens(i);
+                                    },
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 140),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal:
+                                      state.activeBackLensIndex == i ? 7 : 6,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: state.activeBackLensIndex == i
+                                      ? AppTheme.cinemaAmber
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  state.activeBackLensIndex == i
+                                      ? state.backLenses[i].focalLabel
+                                      : '${state.backLenses[i].focalMm}',
+                                  style: AppTheme.monoStyle(
+                                    color: state.activeBackLensIndex == i
+                                        ? Colors.black
+                                        : Colors.white70,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-              ],
-            ),
-          ),
-        const Spacer(),
+                )
+              : const SizedBox.shrink(),
+        ),
+        const SizedBox(width: 6),
         // Right: Split LUT + Watermark (Photo & Video) + Zen Mode
         _GlassMiniButton(
           icon: Icons.compare_rounded,
@@ -2124,6 +2188,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     Future<void> Function() action,
     String label,
   ) async {
+    _cancelCountdown();
     if (_isSwitchingQuality) return;
     setState(() => _isSwitchingQuality = true);
     try {
@@ -2137,8 +2202,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
 
   void _triggerPhotoWithTimer(bool haptics) {
     if (_countdownRemaining > 0) {
-      _countdownTimer?.cancel();
-      setState(() => _countdownRemaining = 0);
+      _cancelCountdown();
       return;
     }
     final timerSeconds =
@@ -2155,8 +2219,16 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         timer.cancel();
         return;
       }
+      final currentState = ref.read(cinemaCameraProvider).valueOrNull;
+      if (ModalRoute.of(context)?.isCurrent != true ||
+          currentState == null ||
+          !currentState.captureMode.isPhoto) {
+        _cancelCountdown();
+        return;
+      }
       if (_countdownRemaining <= 1) {
         timer.cancel();
+        _countdownTimer = null;
         setState(() => _countdownRemaining = 0);
         unawaited(_handlePhotoCapture(haptics));
       } else {
@@ -2267,6 +2339,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   }
 
   Future<void> _switchCamera() async {
+    _cancelCountdown();
     try {
       await _notifier.switchCamera();
     } catch (error) {
@@ -2580,15 +2653,8 @@ class _FrameAspectMask extends StatelessWidget {
         final h = constraints.maxHeight;
         if (w <= 0 || h <= 0) return const SizedBox.shrink();
 
-        // In portrait, aspect ratios > 1.8 (like 2.39:1 or 65:24 XPan) remain
-        // horizontal panoramic frames; classic photography ratios (3:2, 16:9)
-        // orient naturally with the device unless already portrait (4:5, 6:7).
-        final double targetRatio;
-        if (isLandscape) {
-          targetRatio = aspectRatio < 1.0 ? 1.0 / aspectRatio : aspectRatio;
-        } else {
-          targetRatio = aspectRatio;
-        }
+        // Match Swift `applyFrameAspect` directly (no inversion of 4:5 or 6:7 in landscape).
+        final double targetRatio = aspectRatio;
 
         return TweenAnimationBuilder<double>(
           tween: Tween<double>(end: targetRatio),
@@ -2909,6 +2975,13 @@ class _CameraWatermarkSheetState extends ConsumerState<_CameraWatermarkSheet> {
                       Expanded(
                         child: TextField(
                           controller: _sigCtrl,
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (value) {
+                            notifier.setCameraWatermark(
+                              customText: value.trim(),
+                            );
+                            FocusScope.of(context).unfocus();
+                          },
                           style: const TextStyle(
                             color: AppTheme.textPrimary,
                             fontSize: 12,

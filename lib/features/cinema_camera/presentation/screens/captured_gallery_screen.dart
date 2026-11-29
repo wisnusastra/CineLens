@@ -223,6 +223,8 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       _filteredItems.where((m) => _selectedIds.contains(m.id)).toList();
 
   void _toggleSelectionMode() {
+    if (_batchBusy) return;
+    _onSlideSelectEnd();
     HapticFeedback.selectionClick();
     setState(() {
       _selectionMode = !_selectionMode;
@@ -275,6 +277,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
   }
 
   Future<void> _openMedia(CapturedMedia media) async {
+    if (_batchBusy) return;
     if (_selectionMode) {
       _toggleItemSelection(media);
       return;
@@ -379,17 +382,29 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
     if (confirmed != true || !mounted) return;
 
     setState(() => _batchBusy = true);
-    await ref
-        .read(cinemaCameraProvider.notifier)
-        .deleteCapturedMediaBatch(selected);
-    if (!mounted) return;
-    setState(() {
-      _batchBusy = false;
-      _selectionMode = false;
-      _selectedIds.clear();
-    });
-    await _loadMedia();
-    if (mounted) _snack(s.deletedCount(selected.length));
+    var deletedOk = false;
+    try {
+      await ref
+          .read(cinemaCameraProvider.notifier)
+          .deleteCapturedMediaBatch(selected);
+      deletedOk = true;
+    } catch (error) {
+      if (mounted) _snack(_describe(error));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchBusy = false;
+          if (deletedOk) {
+            _selectionMode = false;
+            _selectedIds.clear();
+          }
+        });
+      }
+    }
+    if (deletedOk && mounted) {
+      await _loadMedia();
+      if (mounted) _snack(s.deletedCount(selected.length));
+    }
   }
 
   Future<void> _openBatchEditSheet() async {
@@ -480,7 +495,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
                             toneId: preset.toneId,
                             toneIntensity: preset.toneIntensity,
                             stockEffects: preset.stockEffects,
-                            film: null,
+                            film: preset.film,
                           )),
                         ),
                       for (final tone in tones)
@@ -609,8 +624,13 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       }
     }
 
+    final portableEdit = edit.masks.any((m) => m.isAiMask)
+        ? edit.copyWith(
+            masks: edit.masks.where((m) => !m.isAiMask).toList(growable: false),
+          )
+        : edit;
     final payload = <String, dynamic>{
-      'edit': edit.toParameters(),
+      'edit': portableEdit.toParameters(),
       'toneId': (matchedTone != null &&
               (matchedTone.isLutTone || matchedTone.isCustom))
           ? null
@@ -620,7 +640,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
         'matrix': matchedTone.blendedMatrix(toneIntensity),
     };
     if (matchedTone != null && matchedTone.isLutTone) {
-      payload['look'] = (film ?? const FilmLook())
+      payload['look'] = (film ?? FilmLook.neutral)
           .copyWith(useStockEffects: false)
           .toNative(
             lutPath: matchedTone.lutPath,
@@ -641,52 +661,60 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       _batchProgressText = s.batchRendering(0, items.length);
     });
 
-    for (var i = 0; i < items.length; i++) {
-      final item = items[i];
+    try {
+      for (var i = 0; i < items.length; i++) {
+        final item = items[i];
+        if (mounted) {
+          setState(() {
+            _batchProgressText = s.batchRendering(i + 1, items.length);
+          });
+        }
+        try {
+          if (item.isVideo) {
+            final exportedPath = await editorRepo.exportVideo(
+              path: item.path,
+              payload: payload,
+              fps: 0,
+            );
+            await camRepo.storeVideo(
+              sourcePath: exportedPath,
+              toneId: toneId,
+              toneName: toneLabel,
+              intensity: toneIntensity,
+              isAnamorphic:
+                  portableEdit.cropAspect == '2.39:1' || item.isAnamorphic,
+            );
+          } else {
+            final bytes = await editorRepo.exportPhoto(
+              path: item.path,
+              payload: payload,
+            );
+            await camRepo.storePhoto(
+              jpegBytes: bytes,
+              toneId: toneId,
+              toneName: toneLabel,
+              intensity: toneIntensity,
+              isAnamorphic:
+                  portableEdit.cropAspect == '2.39:1' || item.isAnamorphic,
+            );
+          }
+          doneCount++;
+        } catch (_) {
+          // Continue remaining items if one fails.
+        }
+      }
+    } finally {
       if (mounted) {
         setState(() {
-          _batchProgressText = s.batchRendering(i + 1, items.length);
+          _batchBusy = false;
+          _batchProgressText = null;
+          _selectionMode = false;
+          _selectedIds.clear();
         });
       }
-      try {
-        if (item.isVideo) {
-          final exportedPath = await editorRepo.exportVideo(
-            path: item.path,
-            payload: payload,
-          );
-          await camRepo.storeVideo(
-            sourcePath: exportedPath,
-            toneId: toneId,
-            toneName: toneLabel,
-            intensity: toneIntensity,
-            isAnamorphic: item.isAnamorphic,
-          );
-        } else {
-          final bytes = await editorRepo.exportPhoto(
-            path: item.path,
-            payload: payload,
-          );
-          await camRepo.storePhoto(
-            jpegBytes: bytes,
-            toneId: toneId,
-            toneName: toneLabel,
-            intensity: toneIntensity,
-            isAnamorphic: item.isAnamorphic,
-          );
-        }
-        doneCount++;
-      } catch (_) {
-        // Continue remaining items if one fails.
-      }
     }
-
     if (!mounted) return;
-    setState(() {
-      _batchBusy = false;
-      _batchProgressText = null;
-      _selectionMode = false;
-      _selectedIds.clear();
-    });
+    unawaited(ref.read(cinemaCameraProvider.notifier).refreshLatestThumb());
     await _loadMedia();
     if (mounted) _snack(s.batchDone(doneCount));
   }
@@ -808,14 +836,18 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
                             color: AppTheme.cinemaAmber,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            s.isId
-                                ? 'Geser menyamping pada foto/video untuk pilih banyak sekaligus'
-                                : 'Slide sideways across items to multi-select',
-                            style: const TextStyle(
-                              color: AppTheme.cinemaAmber,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
+                          Flexible(
+                            child: Text(
+                              s.isId
+                                  ? 'Geser menyamping pada foto/video untuk pilih banyak sekaligus'
+                                  : 'Slide sideways across items to multi-select',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppTheme.cinemaAmber,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
@@ -909,6 +941,8 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
           for (final (filter, label) in filters) ...[
             GestureDetector(
               onTap: () {
+                if (_batchBusy) return;
+                _onSlideSelectEnd();
                 HapticFeedback.selectionClick();
                 setState(() {
                   _filter = filter;
@@ -994,93 +1028,126 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
               ),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           if (_batchBusy)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: AppTheme.cinemaAmber,
-                  ),
-                ),
-                if (_batchProgressText != null) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    _batchProgressText!,
-                    style: AppTheme.monoStyle(
-                      color: AppTheme.cinemaAmber,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppTheme.cinemaAmber,
+                      ),
                     ),
-                  ),
-                ],
-              ],
+                    if (_batchProgressText != null) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _batchProgressText!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.monoStyle(
+                            color: AppTheme.cinemaAmber,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             )
-          else ...[
-            OutlinedButton.icon(
-              onPressed: count == 0 ? null : _openBatchEditSheet,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.cinemaAmber,
-                side: BorderSide(
-                  color: count == 0
-                      ? AppTheme.hairline
-                      : AppTheme.cinemaAmber.withValues(alpha: 0.7),
-                ),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              ),
-              icon: const Icon(Icons.auto_fix_high_rounded, size: 14),
-              label: Text(
-                s.batchEdit,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
+          else
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: count == 0 ? null : _openBatchEditSheet,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.cinemaAmber,
+                          side: BorderSide(
+                            color: count == 0
+                                ? AppTheme.hairline
+                                : AppTheme.cinemaAmber.withValues(alpha: 0.7),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 8,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.auto_fix_high_rounded, size: 14),
+                        label: Text(
+                          s.batchEdit,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
+                        onPressed: count == 0 ? null : _batchSaveToPhotos,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.textPrimary,
+                          side: const BorderSide(color: AppTheme.hairline),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 8,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.ios_share_rounded, size: 14),
+                        label: Text(
+                          s.save,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      FilledButton.icon(
+                        onPressed: count == 0 ? null : _confirmBatchDelete,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.cinemaRed,
+                          disabledBackgroundColor:
+                              AppTheme.cinemaRed.withValues(alpha: 0.25),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                        label: Text(
+                          count > 0 ? '${s.delete} ($count)' : s.delete,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const SizedBox(width: 6),
-            OutlinedButton.icon(
-              onPressed: count == 0 ? null : _batchSaveToPhotos,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.textPrimary,
-                side: const BorderSide(color: AppTheme.hairline),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              ),
-              icon: const Icon(Icons.ios_share_rounded, size: 14),
-              label: Text(
-                s.save,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            FilledButton.icon(
-              onPressed: count == 0 ? null : _confirmBatchDelete,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.cinemaRed,
-                disabledBackgroundColor:
-                    AppTheme.cinemaRed.withValues(alpha: 0.25),
-                foregroundColor: Colors.white,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-              ),
-              icon: const Icon(Icons.delete_outline_rounded, size: 15),
-              label: Text(
-                count > 0 ? '${s.delete} ($count)' : s.delete,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );
@@ -1141,6 +1208,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       child: GestureDetector(
         onTap: () => _openMedia(media),
         onLongPress: () {
+          if (_batchBusy) return;
           HapticFeedback.mediumImpact();
           setState(() {
             _selectionMode = true;
@@ -1167,7 +1235,10 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
               fit: StackFit.expand,
               children: [
                 if (media.isVideo)
-                  _VideoPosterTile(path: media.path)
+                  _VideoPosterTile(
+                    key: ValueKey<String>(media.path),
+                    path: media.path,
+                  )
                 else
                   Hero(
                     tag: 'media_${media.path}',
@@ -1293,7 +1364,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
 /// in the gallery show real first-frame previews instead of grey boxes.
 class _VideoPosterTile extends ConsumerStatefulWidget {
   final String path;
-  const _VideoPosterTile({required this.path});
+  const _VideoPosterTile({super.key, required this.path});
 
   @override
   ConsumerState<_VideoPosterTile> createState() => _VideoPosterTileState();
@@ -1320,10 +1391,11 @@ class _VideoPosterTileState extends ConsumerState<_VideoPosterTile> {
   }
 
   Future<void> _loadThumb() async {
+    final requestedPath = widget.path;
     final res = await ref
         .read(cinemaCameraRepositoryProvider)
-        .generateVideoThumbnail(widget.path);
-    if (!mounted || res.isEmpty) return;
+        .generateVideoThumbnail(requestedPath);
+    if (!mounted || widget.path != requestedPath || res.isEmpty) return;
     final thumb = res['thumbPath'] as String?;
     final dur = (res['durationSeconds'] as num?)?.toDouble() ?? 0.0;
     setState(() {
@@ -1342,12 +1414,12 @@ class _VideoPosterTileState extends ConsumerState<_VideoPosterTile> {
   @override
   Widget build(BuildContext context) {
     final path = _thumbPath;
-    final hasFile = path != null && path.isNotEmpty && File(path).existsSync();
+    final hasPath = path != null && path.isNotEmpty;
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (hasFile)
+        if (hasPath)
           Image.file(
             File(path),
             fit: BoxFit.cover,

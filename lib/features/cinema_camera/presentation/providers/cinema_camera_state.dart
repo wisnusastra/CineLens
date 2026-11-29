@@ -331,10 +331,10 @@ class CinemaCameraState {
   /// An imported LUT must not be approximated on export: the cube is applied
   /// there, so the matrix is neutral.
   List<double> get captureColorMatrix {
-    if (selectedTone.isLutTone) return CinemaTone.identityMatrix;
     if (liveDraftParameters != null) {
       return ColorMatrixBuilder.build(liveDraftParameters!);
     }
+    if (selectedTone.isLutTone) return CinemaTone.identityMatrix;
     return selectedTone.blendedMatrix(intensity);
   }
 
@@ -368,19 +368,24 @@ class CinemaCameraState {
   /// Payload for `AppDelegate.FilmEffects.from` & `ImportedLut.from`.
   Map<String, dynamic> get nativeLook {
     final tone = selectedTone;
+    final hasDraft = liveDraftParameters != null;
     final effectiveLook = highlightMeteringEnabled && filmLook.shadowDepth < 0.35
         ? filmLook.copyWith(shadowDepth: 0.42)
         : filmLook;
     return effectiveLook.toNative(
-      lutPath: tone.isLutTone ? tone.lutPath : null,
-      lutSize: tone.isLutTone ? tone.lutSize : null,
-      mix: tone.isLutTone ? intensity.clamp(0.0, 1.0) : 0,
+      lutPath: (!hasDraft && tone.isLutTone) ? tone.lutPath : null,
+      lutSize: (!hasDraft && tone.isLutTone) ? tone.lutSize : null,
+      mix: (!hasDraft && tone.isLutTone) ? intensity.clamp(0.0, 1.0) : 0,
     );
   }
 
-  /// True when the current look is worth baking into a ProRes master.
+  /// True when the current look is worth baking into a video master.
   bool get hasRenderableLook =>
-      selectedTone.isLutTone || !filmLook.isNeutral || intensity > 0.01;
+      liveDraftParameters != null ||
+      selectedTone.isLutTone ||
+      (selectedTone.id != 'standard' && intensity > 0.01) ||
+      !filmLook.copyWith(useStockEffects: false).isNeutral ||
+      highlightMeteringEnabled;
 
   /// Label used by the viewfinder chips, e.g. `4K · 24FPS`.
   String get qualityLabel => '${resolution.label} · ${frameRate.value}FPS';
@@ -411,18 +416,20 @@ class CinemaCameraState {
       manualFocusEnabled ||
       appleLogEnabled;
 
-  bool get isZoomed => zoomLevel > minZoom + 0.01;
+  /// Base zoom factor of the active physical lens (`1.0`, `1.46` for 35mm, `2.0` for 48mm).
+  double get activeLensInitialZoom {
+    if (lensDirection == CameraLensDirection.back && backLenses.isNotEmpty) {
+      final idx = activeBackLensIndex.clamp(0, backLenses.length - 1);
+      return backLenses[idx].initialZoom.clamp(minZoom, maxZoom);
+    }
+    return minZoom;
+  }
 
-  /// True when the native Metal GPU texture already has color grading/DOP
-  /// overlays baked into the preview pixels (so Dart skips `ColorFiltered`).
-  bool get isGpuGradingActive =>
-      liveMetalEnabled ||
-      focusPeakingEnabled ||
-      zebraEnabled ||
-      falseColorEnabled ||
-      liveScopeEnabled ||
-      appleLogEnabled ||
-      splitCompareEnabled;
+  bool get isZoomed => (zoomLevel - activeLensInitialZoom).abs() > 0.02;
+
+  /// True when the native Metal GPU texture already has color grading baked
+  /// into the preview pixels (so Dart skips `ColorFiltered`).
+  bool get isGpuGradingActive => liveMetalEnabled || splitCompareEnabled;
 
   bool get isTimelapseArmed => captureMode.isVideo && timelapseInterval > 0.0;
 

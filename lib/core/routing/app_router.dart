@@ -64,10 +64,16 @@ GoRouter createAppRouter({required bool showOpening}) {
         path: '/preview',
         name: 'preview',
         pageBuilder: (context, state) {
-          final args = state.extra as CapturedPreviewArgs;
+          final extra = state.extra;
+          if (extra is! CapturedPreviewArgs) {
+            return CupertinoPage<void>(
+              key: state.pageKey,
+              child: const CameraScreen(),
+            );
+          }
           return _cinemaFadeScalePage<bool?>(
             state: state,
-            child: CapturedPreviewScreen(args: args),
+            child: CapturedPreviewScreen(args: extra),
           );
         },
       ),
@@ -83,10 +89,16 @@ GoRouter createAppRouter({required bool showOpening}) {
         path: '/editor',
         name: 'editor',
         pageBuilder: (context, state) {
-          final args = state.extra as PhotoEditorArgs;
+          final extra = state.extra;
+          if (extra is! PhotoEditorArgs) {
+            return CupertinoPage<void>(
+              key: state.pageKey,
+              child: const CameraScreen(),
+            );
+          }
           return _cinemaFadeScalePage<bool?>(
             state: state,
-            child: PhotoEditorScreen(args: args),
+            child: PhotoEditorScreen(args: extra),
           );
         },
       ),

@@ -24,6 +24,7 @@ enum CameraFrameFormat {
 
   static CameraFrameFormat fromName(String? raw) {
     if (raw == null || raw.isEmpty) return CameraFrameFormat.full;
+    if (raw == 'ratio32') return CameraFrameFormat.classic35mm;
     return CameraFrameFormat.values.firstWhere(
       (f) => f.name == raw || f.label == raw,
       orElse: () => CameraFrameFormat.full,

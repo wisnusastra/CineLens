@@ -2,6 +2,8 @@
 
 import 'dart:math' as math;
 
+import '../../../cinema_camera/domain/entities/film_look.dart';
+
 /// One draggable point of a tone curve, both coordinates normalised to 0…1.
 class CurvePoint {
   final double x;
@@ -374,7 +376,7 @@ class SelectiveMask {
       endY: coord(raw['endY'], type == 'linear' ? 0.55 : 0.5),
       feather: coord(raw['feather'], 0.5).clamp(0.05, 1.0),
       inverted: raw['inverted'] == true,
-      exposure: _signed(raw['exposure']).clamp(-2.0, 2.0),
+      exposure: _exposure(raw['exposure']),
       contrast: _signed(raw['contrast']),
       highlights: _signed(raw['highlights']),
       shadows: _signed(raw['shadows']),
@@ -1057,12 +1059,15 @@ class PhotoEdit {
       inputLogProfile: json['inputLogProfile'] is String
           ? json['inputLogProfile'] as String
           : 'rec709',
-      cdlSlope: triple(json['cdlSlope'], const [1.0, 1.0, 1.0], 0.2, 2.5),
-      cdlOffset: triple(json['cdlOffset'], const [0.0, 0.0, 0.0], -0.5, 0.5),
-      cdlPower: triple(json['cdlPower'], const [1.0, 1.0, 1.0], 0.3, 2.5),
+      cdlSlope: triple(json['cdlSlope'], const [1.0, 1.0, 1.0], 0.4, 2.0),
+      cdlOffset: triple(json['cdlOffset'], const [0.0, 0.0, 0.0], -0.35, 0.35),
+      cdlPower: triple(json['cdlPower'], const [1.0, 1.0, 1.0], 0.5, 2.0),
       cdlSaturation: numOr(json['cdlSaturation'], 1.0, 0.0, 2.0),
       trimStart: numOr(json['trimStart'], 0.0, 0.0, 0.98),
-      trimEnd: numOr(json['trimEnd'], 1.0, 0.02, 1.0),
+      trimEnd: math.max(
+        numOr(json['trimEnd'], 1.0, 0.02, 1.0),
+        (numOr(json['trimStart'], 0.0, 0.0, 0.98) + 0.02).clamp(0.02, 1.0),
+      ),
       normalizeAudio: json['normalizeAudio'] == true,
       filmicRollOff: _positive(json['filmicRollOff']),
       colorDensity: _signed(json['colorDensity']),
@@ -1112,6 +1117,7 @@ class SavedEditPreset {
   final String toneId;
   final double toneIntensity;
   final bool stockEffects;
+  final FilmLook film;
 
   const SavedEditPreset({
     required this.id,
@@ -1120,6 +1126,7 @@ class SavedEditPreset {
     this.toneId = 'standard',
     this.toneIntensity = 1.0,
     this.stockEffects = true,
+    this.film = FilmLook.neutral,
   });
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1129,6 +1136,7 @@ class SavedEditPreset {
         'toneId': toneId,
         'toneIntensity': toneIntensity,
         'stockEffects': stockEffects,
+        'film': film.toJson(),
       };
 
   static SavedEditPreset? tryParse(Object? raw) {
@@ -1142,6 +1150,13 @@ class SavedEditPreset {
     final editMap = rawEdit is Map
         ? rawEdit.map((k, v) => MapEntry(k.toString(), v))
         : const <String, dynamic>{};
+    final stockEffects = raw['stockEffects'] != false;
+    final rawFilm = raw['film'];
+    final film = rawFilm is Map
+        ? FilmLook.fromJson(
+            rawFilm.map((k, v) => MapEntry(k.toString(), v)),
+          )
+        : FilmLook.neutral.copyWith(useStockEffects: stockEffects);
     return SavedEditPreset(
       id: id,
       name: name,
@@ -1150,7 +1165,8 @@ class SavedEditPreset {
       toneIntensity: raw['toneIntensity'] is num
           ? (raw['toneIntensity'] as num).toDouble().clamp(0.0, 1.0)
           : 1.0,
-      stockEffects: raw['stockEffects'] != false,
+      stockEffects: stockEffects,
+      film: film,
     );
   }
 }

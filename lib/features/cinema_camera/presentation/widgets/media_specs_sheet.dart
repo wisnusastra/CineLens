@@ -19,6 +19,7 @@ Future<void> showMediaSpecsSheet(
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: AppTheme.surfaceDark,
+    isScrollControlled: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
@@ -47,9 +48,14 @@ class _MediaSpecsSheetState extends ConsumerState<_MediaSpecsSheet> {
   }
 
   Future<void> _load() async {
-    final data = await ref
-        .read(cinemaCameraRepositoryProvider)
-        .inspectMediaMetadata(widget.path, isVideo: widget.isVideo);
+    Map<String, dynamic> data = const <String, dynamic>{};
+    try {
+      data = await ref
+          .read(cinemaCameraRepositoryProvider)
+          .inspectMediaMetadata(widget.path, isVideo: widget.isVideo);
+    } catch (_) {
+      data = const <String, dynamic>{};
+    }
     if (!mounted) return;
     setState(() {
       _meta = data;
@@ -123,9 +129,13 @@ class _MediaSpecsSheetState extends ConsumerState<_MediaSpecsSheet> {
 
     return SafeArea(
       top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.8,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -224,6 +234,7 @@ class _MediaSpecsSheetState extends ConsumerState<_MediaSpecsSheet> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

@@ -37,6 +37,7 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
   }
 
   void _setFeedback(String message, {bool isError = false}) {
+    if (!mounted) return;
     setState(() {
       _statusMessage = message;
       _isErrorStatus = isError;
@@ -87,8 +88,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
           await ref.read(cinemaCameraProvider.notifier).importTonesFromFile();
       if (count > 0 && mounted) {
         HapticFeedback.heavyImpact();
+        final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.showSnackBar(
           SnackBar(
             content: Text('$count preset sinematik berhasil diimpor & diterapkan!'),
           ),
@@ -117,8 +119,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
           .importTonesFromJsonText(raw);
       if (count > 0 && mounted) {
         HapticFeedback.heavyImpact();
+        final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
-        ScaffoldMessenger.of(context).showSnackBar(
+        messenger.showSnackBar(
           SnackBar(
             content: Text('$count preset sinematik berhasil diimpor & diterapkan!'),
           ),
@@ -324,11 +327,15 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                 children: [
                   const Icon(CupertinoIcons.share, size: 18),
                   const SizedBox(width: 8),
-                  Text(
-                    'Bagikan Semua Custom (${customTones.length} Preset .json)',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'Bagikan Semua Custom (${customTones.length} Preset .json)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -443,9 +450,13 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
               else
                 const Icon(CupertinoIcons.folder_open, size: 18),
               const SizedBox(width: 8),
-              const Text(
-                'Pilih File .JSON (iOS Files / iCloud)',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              const Flexible(
+                child: Text(
+                  'Pilih File .JSON (iOS Files / iCloud)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
               ),
             ],
           ),
@@ -454,19 +465,24 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Text(
-              'ATAU TEMPEL KODE JSON PRESET',
-              style: TextStyle(
-                color: AppTheme.textSecondary,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.7,
+            const Expanded(
+              child: Text(
+                'ATAU TEMPEL KODE JSON PRESET',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.7,
+                ),
               ),
             ),
             CupertinoButton(
               padding: EdgeInsets.zero,
               onPressed: () async {
                 final data = await Clipboard.getData(Clipboard.kTextPlain);
+                if (!mounted) return;
                 if (data?.text != null) {
                   _jsonPasteController.text = data!.text!;
                 }

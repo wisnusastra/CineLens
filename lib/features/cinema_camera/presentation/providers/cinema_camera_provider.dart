@@ -379,10 +379,13 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   }
 
   Map<String, dynamic> _liveMetalConfigFor(CinemaCameraState s) {
-    final activeLensLabel = s.backLenses.isNotEmpty
-        ? s.backLenses[s.activeBackLensIndex.clamp(0, s.backLenses.length - 1)]
-            .focalLabel
-        : '24mm';
+    final activeLensLabel = s.lensDirection == CameraLensDirection.front
+        ? 'FRONT'
+        : (s.backLenses.isNotEmpty
+            ? s.backLenses[
+                    s.activeBackLensIndex.clamp(0, s.backLenses.length - 1)]
+                .focalLabel
+            : '24mm');
     final spec1 = s.captureMode.isVideo
         ? '${s.resolution.isMaxSensor ? '4K' : s.resolution.label} · ${s.frameRate.label}FPS'
         : '${s.hiRes48MP ? '48MP' : '12MP'} · $activeLensLabel';
@@ -392,10 +395,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final shortTone =
         toneTag.length > 14 ? toneTag.substring(0, 14).trim() : toneTag;
     final spec2 = '$activeLensLabel · $shortTone';
+    final hasDraft = s.liveDraftParameters != null;
     return <String, dynamic>{
-      'liveMetal': s.liveMetalEnabled,
+      'liveMetal': s.liveMetalEnabled || s.splitCompareEnabled,
       'matrix': s.captureColorMatrix,
-      'toneId': s.selectedTone.isCustom ? null : s.selectedTone.id,
+      'toneId': (hasDraft || s.selectedTone.isCustom) ? null : s.selectedTone.id,
       'intensity': s.intensity,
       'look': s.nativeLook,
       'appleLogInput': s.appleLogEnabled,
@@ -406,6 +410,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       'splitCompare': s.splitCompareEnabled,
       'frameAspectRatio': s.effectiveFrameAspectRatio,
       'anamorphicCrop': s.anamorphicCrop,
+      'desqueeze': s.anamorphicDesqueeze,
       'watermarkStyle': s.watermarkStyle,
       'watermarkTheme': s.watermarkTheme,
       'watermarkDateStamp': s.watermarkDateStamp,
@@ -487,7 +492,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     try {
       if (current.appleLogEnabled) {
-        await repository.setAppleLog(true);
+        var logOk = false;
+        try {
+          logOk = await repository.setAppleLog(true);
+        } catch (_) {
+          logOk = false;
+        }
+        if (!logOk && !_disposed) {
+          final latest = state.valueOrNull;
+          if (latest != null && latest.appleLogEnabled) {
+            final next = latest.copyWith(appleLogEnabled: false);
+            state = AsyncData(next);
+            _syncLiveMetalIfActive(next);
+          }
+        }
       }
       if (current.manualExposureEnabled) {
         await repository.setManualExposure(
@@ -645,6 +663,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     state = AsyncData(current.copyWith(manualFocusEnabled: enabled));
     if (!enabled) {
+      _manualSyncTimer?.cancel();
+      _manualSyncTimer = null;
+      _pendingManualSync = null;
       await _runProAction(
         () => ref.read(cinemaCameraRepositoryProvider).setAutoFocus(),
       );
@@ -669,9 +690,12 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       current.copyWith(manualFocusEnabled: true, focusPosition: next),
     );
     _queueManualSync(
-      () => _runProAction(
-        () => ref.read(cinemaCameraRepositoryProvider).setManualFocus(next),
-      ),
+      () async {
+        if (_disposed || state.valueOrNull?.manualFocusEnabled != true) return;
+        await _runProAction(
+          () => ref.read(cinemaCameraRepositoryProvider).setManualFocus(next),
+        );
+      },
     );
   }
 
@@ -686,8 +710,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     try {
       final applied =
           await ref.read(cinemaCameraRepositoryProvider).setAppleLog(enabled);
+      if (_disposed) return;
       final latest = state.valueOrNull ?? current;
-      state = AsyncData(latest.copyWith(appleLogEnabled: applied));
+      final next = latest.copyWith(appleLogEnabled: applied);
+      state = AsyncData(next);
+      _syncLiveMetalIfActive(next);
 
       if (enabled && !applied) {
         _setProError('Apple Log ditolak format aktif. Pilih 4K/30 atau 1080p.');
@@ -813,14 +840,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     if (added == null || _disposed) return false;
     final updatedTones = await repo.getAllTones();
     final latest = state.valueOrNull ?? current;
-    state = AsyncData(
-      latest.copyWith(
-        tones: updatedTones,
-        selectedTone: added,
-        intensity: 1.0,
-        clearLiveDraft: true,
-      ),
+    final next = latest.copyWith(
+      tones: updatedTones,
+      selectedTone: added,
+      intensity: 1.0,
+      clearLiveDraft: true,
     );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     await repo.savePreferences(toneId: added.id, intensity: 1.0);
     return true;
   }
@@ -901,7 +928,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   void setAnamorphicCrop(bool enabled) {
     final current = state.valueOrNull;
     if (current == null || current.isRecordingVideo) return;
-    state = AsyncData(current.copyWith(anamorphicCrop: enabled));
+    final next = current.copyWith(anamorphicCrop: enabled);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     unawaited(
       ref.read(cinemaCameraRepositoryProvider).saveAnamorphicCrop(enabled),
     );
@@ -910,7 +939,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   void setAnamorphicDesqueeze(double factor) {
     final current = state.valueOrNull;
     if (current == null || current.isRecordingVideo) return;
-    state = AsyncData(current.copyWith(anamorphicDesqueeze: factor));
+    final next = current.copyWith(anamorphicDesqueeze: factor);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     unawaited(
       ref.read(cinemaCameraRepositoryProvider).saveAnamorphicDesqueeze(factor),
     );
@@ -931,13 +962,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       await repo.nativeCameraSetExposureBias(target);
       nextOffset = target;
     }
-
-    state = AsyncData(
-      current.copyWith(
-        highlightMeteringEnabled: enabled,
-        exposureOffset: nextOffset,
-      ),
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
+    final next = latest.copyWith(
+      highlightMeteringEnabled: enabled,
+      exposureOffset: nextOffset,
     );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     unawaited(repo.saveHighlightMetering(enabled));
   }
 
@@ -996,6 +1028,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null ||
         current.isRecordingVideo ||
+        _nativeRecording ||
+        _proResRecording ||
+        current.isCapturing ||
         _isSwitchingProfile ||
         optionIndex < 0 ||
         optionIndex >= current.backLenses.length) {
@@ -1007,6 +1042,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     }
 
     final option = current.backLenses[optionIndex];
+    final gradingTarget = current.copyWith(
+      lensDirection: CameraLensDirection.back,
+      activeBackLensIndex: optionIndex,
+    );
     _isSwitchingProfile = true;
     try {
       final repo = ref.read(cinemaCameraRepositoryProvider);
@@ -1019,7 +1058,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'initialZoom': option.initialZoom,
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
-        'grading': _liveMetalConfigFor(current),
+        'grading': _liveMetalConfigFor(gradingTarget),
       });
       if (_disposed) return;
 
@@ -1044,6 +1083,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         final bias = (-0.9).clamp(minExposure, maxExposure);
         unawaited(repo.nativeCameraSetExposureBias(bias));
         nextOffset = bias;
+      } else if (!current.manualExposureEnabled) {
+        unawaited(repo.nativeCameraSetExposureBias(0.0));
+      }
+      if (current.flashMode != FlashMode.off) {
+        unawaited(repo.nativeCameraSetFlash('off'));
       }
 
       final latest = state.valueOrNull ?? current;
@@ -1052,6 +1096,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           lensDirection: CameraLensDirection.back,
           activeBackLensIndex: optionIndex,
           flashMode: FlashMode.off,
+          isAeAfLocked: false,
           exposureOffset: nextOffset,
           minExposure: minExposure,
           maxExposure: maxExposure,
@@ -1090,14 +1135,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final updatedTones = await repository.getAllTones();
     final selected = imported.first;
 
-    state = AsyncData(
-      current.copyWith(
-        tones: updatedTones,
-        selectedTone: selected,
-        intensity: 1.0,
-        clearLiveDraft: true,
-      ),
+    final next = current.copyWith(
+      tones: updatedTones,
+      selectedTone: selected,
+      intensity: 1.0,
+      clearLiveDraft: true,
     );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     await repository.savePreferences(toneId: selected.id, intensity: 1.0);
     return imported.length;
   }
@@ -1159,20 +1204,28 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     CinemaCaptureMode? mode,
     CaptureResolution? resolution,
     CaptureFrameRate? frameRate,
+    bool? hiRes48MP,
   }) async {
     final current = state.valueOrNull;
     if (current == null || _isSwitchingProfile) return;
-    if (current.isRecordingVideo || current.isCapturing) return;
+    if (current.isRecordingVideo ||
+        _nativeRecording ||
+        _proResRecording ||
+        current.isCapturing) {
+      return;
+    }
 
     final nextMode = mode ?? current.captureMode;
     final nextResolution = resolution ?? current.resolution;
     final nextFrameRate = frameRate ?? current.frameRate;
+    final nextHiRes = hiRes48MP ?? current.hiRes48MP;
 
     _isSwitchingProfile = true;
     final switched = current.copyWith(
       captureMode: nextMode,
       resolution: nextResolution,
       frameRate: nextFrameRate,
+      hiRes48MP: nextHiRes,
       cinematicRackedToBg: false,
     );
     state = AsyncData(switched);
@@ -1194,7 +1247,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           'lensId': activeLens.id,
           'initialZoom': activeLens.initialZoom,
         },
-        'hiRes48MP': current.hiRes48MP,
+        'hiRes48MP': nextHiRes,
         'antiFlicker': current.antiFlickerMode,
         'grading': _liveMetalConfigFor(switched),
       });
@@ -1221,6 +1274,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         final bias = (-0.9).clamp(minExposure, maxExposure);
         unawaited(repo.nativeCameraSetExposureBias(bias));
         nextOffset = bias;
+      } else if (!current.manualExposureEnabled) {
+        unawaited(repo.nativeCameraSetExposureBias(0.0));
       }
 
       final latest = state.valueOrNull ?? switched;
@@ -1228,6 +1283,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         captureMode: nextMode,
         resolution: nextResolution,
         frameRate: nextFrameRate,
+        hiRes48MP: nextHiRes,
+        isAeAfLocked: false,
         exposureOffset: nextOffset,
         minExposure: minExposure,
         maxExposure: maxExposure,
@@ -1255,14 +1312,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         ),
       );
     } catch (error) {
-      final latest = state.valueOrNull ?? current;
-      state = AsyncData(
-        latest.copyWith(
-          captureMode: current.captureMode,
-          resolution: current.resolution,
-          frameRate: current.frameRate,
-        ),
-      );
+      if (!_disposed) {
+        final latest = state.valueOrNull ?? current;
+        state = AsyncData(
+          latest.copyWith(
+            captureMode: current.captureMode,
+            resolution: current.resolution,
+            frameRate: current.frameRate,
+            hiRes48MP: current.hiRes48MP,
+          ),
+        );
+      }
       rethrow;
     } finally {
       _isSwitchingProfile = false;
@@ -1313,7 +1373,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
   }
 
-  Future<void> resetZoom() => setZoomLevel(state.valueOrNull?.minZoom ?? 1.0);
+  Future<void> resetZoom() =>
+      setZoomLevel(state.valueOrNull?.activeLensInitialZoom ?? 1.0);
 
   // ------------------------------------------------------------ tones etc.
 
@@ -1353,11 +1414,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   void updateLiveCustomDraft(CustomGradeParameters? draft) {
     final current = state.valueOrNull;
     if (current == null) return;
-    if (draft == null) {
-      state = AsyncData(current.copyWith(clearLiveDraft: true));
-    } else {
-      state = AsyncData(current.copyWith(liveDraftParameters: draft));
-    }
+    final next = draft == null
+        ? current.copyWith(clearLiveDraft: true)
+        : current.copyWith(liveDraftParameters: draft);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
   }
 
   Future<void> createAndSelectCustomTone({
@@ -1385,16 +1446,16 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final repository = ref.read(cinemaCameraRepositoryProvider);
     await repository.saveCustomTone(newTone);
     final updatedTones = await repository.getAllTones();
-
-    state = AsyncData(
-      current.copyWith(
-        tones: updatedTones,
-        selectedTone: newTone,
-        intensity: 1.0,
-        clearLiveDraft: true,
-      ),
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
+    final next = latest.copyWith(
+      tones: updatedTones,
+      selectedTone: newTone,
+      intensity: 1.0,
+      clearLiveDraft: true,
     );
-
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     await repository.savePreferences(toneId: newTone.id, intensity: 1.0);
   }
 
@@ -1405,17 +1466,25 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final repository = ref.read(cinemaCameraRepositoryProvider);
     await repository.deleteCustomTone(toneId);
     final updatedTones = await repository.getAllTones();
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
 
-    final fallbackTone = current.selectedTone.id == toneId
-        ? updatedTones.first
-        : current.selectedTone;
-
-    state = AsyncData(
-      current.copyWith(
-        tones: updatedTones,
-        selectedTone: fallbackTone,
-      ),
+    final wasActive = latest.selectedTone.id == toneId;
+    final fallbackTone = wasActive ? updatedTones.first : latest.selectedTone;
+    final next = latest.copyWith(
+      tones: updatedTones,
+      selectedTone: fallbackTone,
     );
+    state = AsyncData(next);
+    if (wasActive) {
+      _syncLiveMetalIfActive(next);
+      unawaited(
+        repository.savePreferences(
+          toneId: fallbackTone.id,
+          intensity: latest.intensity,
+        ),
+      );
+    }
   }
 
   String getToneJsonString(CinemaTone tone) {
@@ -1448,19 +1517,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     final repository = ref.read(cinemaCameraRepositoryProvider);
     final imported = await repository.importTonesFromFilePicker();
-    if (imported.isEmpty) return 0;
+    if (imported.isEmpty || _disposed) return 0;
 
     final updatedTones = await repository.getAllTones();
+    if (_disposed) return 0;
+    final latest = state.valueOrNull ?? current;
     final newlySelected = imported.first;
-
-    state = AsyncData(
-      current.copyWith(
-        tones: updatedTones,
-        selectedTone: newlySelected,
-        intensity: 1.0,
-        clearLiveDraft: true,
-      ),
+    final next = latest.copyWith(
+      tones: updatedTones,
+      selectedTone: newlySelected,
+      intensity: 1.0,
+      clearLiveDraft: true,
     );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     await repository.savePreferences(toneId: newlySelected.id, intensity: 1.0);
     return imported.length;
   }
@@ -1471,19 +1541,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     final repository = ref.read(cinemaCameraRepositoryProvider);
     final imported = await repository.importTonesFromJsonString(rawJson);
-    if (imported.isEmpty) return 0;
+    if (imported.isEmpty || _disposed) return 0;
 
     final updatedTones = await repository.getAllTones();
+    if (_disposed) return 0;
+    final latest = state.valueOrNull ?? current;
     final newlySelected = imported.first;
-
-    state = AsyncData(
-      current.copyWith(
-        tones: updatedTones,
-        selectedTone: newlySelected,
-        intensity: 1.0,
-        clearLiveDraft: true,
-      ),
+    final next = latest.copyWith(
+      tones: updatedTones,
+      selectedTone: newlySelected,
+      intensity: 1.0,
+      clearLiveDraft: true,
     );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
     await repository.savePreferences(toneId: newlySelected.id, intensity: 1.0);
     return imported.length;
   }
@@ -1491,9 +1562,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   void toggleAnamorphicRatio() {
     final current = state.valueOrNull;
     if (current == null || current.isRecordingVideo) return;
-    state = AsyncData(
-      current.copyWith(isAnamorphicRatio: !current.isAnamorphicRatio),
-    );
+    final next =
+        current.copyWith(isAnamorphicRatio: !current.isAnamorphicRatio);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
   }
 
   void toggleGrid() {
@@ -1504,7 +1576,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   Future<void> cycleFlashMode() async {
     final current = state.valueOrNull;
-    if (current == null) return;
+    if (current == null || current.lensDirection == CameraLensDirection.front) {
+      return;
+    }
 
     final nextMode = switch (current.flashMode) {
       FlashMode.off => FlashMode.auto,
@@ -1515,7 +1589,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     await ref
         .read(cinemaCameraRepositoryProvider)
         .nativeCameraSetFlash(nextMode.name);
-    state = AsyncData(current.copyWith(flashMode: nextMode));
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
+    state = AsyncData(latest.copyWith(flashMode: nextMode));
   }
 
   Future<void> setExposureOffset(double offset) async {
@@ -1523,10 +1599,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     if (current == null) return;
 
     final clamped = offset.clamp(current.minExposure, current.maxExposure);
-    await ref
-        .read(cinemaCameraRepositoryProvider)
-        .nativeCameraSetExposureBias(clamped);
-    state = AsyncData(current.copyWith(exposureOffset: clamped));
+    if ((clamped - current.exposureOffset).abs() > 0.005) {
+      state = AsyncData(current.copyWith(exposureOffset: clamped));
+    }
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .nativeCameraSetExposureBias(clamped),
+    );
   }
 
   Future<void> setFocusPoint(
@@ -1716,22 +1796,47 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// Resets any active `C1`–`C4` recipe cleanly back to Standard Photo/Video defaults.
   Future<void> resetRecipeToStandard() async {
     final current = state.valueOrNull;
-    if (current == null || current.isRecordingVideo || _isSwitchingProfile) {
+    if (current == null ||
+        current.isRecordingVideo ||
+        _nativeRecording ||
+        _proResRecording ||
+        _isSwitchingProfile) {
       return;
     }
     final stdTone = current.tones.firstWhere(
       (t) => t.id == 'standard',
       orElse: () => current.tones.first,
     );
+    final repo = ref.read(cinemaCameraRepositoryProvider);
     selectTone(stdTone);
     setIntensity(1.0);
     setFrameFormat(CameraFrameFormat.full);
     setProcessZeroEnabled(false);
     setNightStack(false);
-    await setHiRes48MP(false);
     setHeif10Bit(false);
+    unawaited(repo.saveHiRes48MP(false));
     await setHighlightMeteringEnabled(false);
+    if (current.manualExposureEnabled) {
+      await setManualExposureEnabled(false);
+    }
+    if (current.manualWhiteBalanceEnabled) {
+      await setManualWhiteBalanceEnabled(false);
+    }
+    if (current.manualFocusEnabled) {
+      await setManualFocusEnabled(false);
+    }
     await setExposureOffset(0.0);
+    if (current.hiRes48MP ||
+        current.captureMode != CinemaCaptureMode.photo ||
+        current.resolution != CaptureResolution.uhd4K ||
+        current.frameRate != CaptureFrameRate.fps24) {
+      await applyCaptureProfile(
+        mode: CinemaCaptureMode.photo,
+        resolution: CaptureResolution.uhd4K,
+        frameRate: CaptureFrameRate.fps24,
+        hiRes48MP: false,
+      );
+    }
     final latest = state.valueOrNull;
     if (!_disposed && latest != null) {
       state = AsyncData(latest.copyWith(clearActiveRecipeSlot: true));
@@ -1743,7 +1848,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// Returns `true` when activated, `false` when toggled off.
   Future<bool> applyRecipe(int slot) async {
     final current = state.valueOrNull;
-    if (current == null || current.isRecordingVideo || _isSwitchingProfile) {
+    if (current == null ||
+        current.isRecordingVideo ||
+        _nativeRecording ||
+        _proResRecording ||
+        _isSwitchingProfile) {
       return false;
     }
     if (current.activeRecipeSlot == slot) {
@@ -1767,21 +1876,28 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
     final targetFps = CaptureFrameRate.fromValue(recipe.fps);
     final targetFrame = recipe.frameFormat;
+    final repo = ref.read(cinemaCameraRepositoryProvider);
 
     selectTone(targetTone);
     setIntensity(recipe.intensity);
     setFrameFormat(targetFrame);
     setProcessZeroEnabled(recipe.processZero);
     setNightStack(recipe.nightStack);
-    await setHiRes48MP(recipe.hiRes48MP);
     setHeif10Bit(recipe.heif10Bit);
+    unawaited(repo.saveHiRes48MP(recipe.hiRes48MP));
     await setHighlightMeteringEnabled(recipe.highlightMetering);
-    if (targetMode != current.captureMode) {
-      await setCaptureMode(targetMode);
-    }
-    if (recipe.isVideo) {
-      await setResolution(targetRes);
-      await setFrameRate(targetFps);
+
+    final needsSessionRebuild = targetMode != current.captureMode ||
+        targetRes != current.resolution ||
+        (recipe.isVideo && targetFps != current.frameRate) ||
+        recipe.hiRes48MP != current.hiRes48MP;
+    if (needsSessionRebuild) {
+      await applyCaptureProfile(
+        mode: targetMode,
+        resolution: targetRes,
+        frameRate: recipe.isVideo ? targetFps : current.frameRate,
+        hiRes48MP: recipe.hiRes48MP,
+      );
     }
     final latest = state.valueOrNull;
     if (!_disposed && latest != null) {
@@ -1824,13 +1940,19 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   Future<void> switchCamera() async {
     final current = state.valueOrNull;
-    if (current == null || current.isRecordingVideo || _isSwitchingProfile) {
+    if (current == null ||
+        current.isRecordingVideo ||
+        _nativeRecording ||
+        _proResRecording ||
+        current.isCapturing ||
+        _isSwitchingProfile) {
       return;
     }
 
     final targetDirection = current.lensDirection == CameraLensDirection.back
         ? CameraLensDirection.front
         : CameraLensDirection.back;
+    final gradingTarget = current.copyWith(lensDirection: targetDirection);
 
     _isSwitchingProfile = true;
     try {
@@ -1852,7 +1974,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         },
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
-        'grading': _liveMetalConfigFor(current),
+        'grading': _liveMetalConfigFor(gradingTarget),
       });
       if (_disposed) return;
 
@@ -1877,6 +1999,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         final bias = (-0.9).clamp(minExposure, maxExposure);
         unawaited(repo.nativeCameraSetExposureBias(bias));
         nextOffset = bias;
+      } else if (!current.manualExposureEnabled) {
+        unawaited(repo.nativeCameraSetExposureBias(0.0));
+      }
+      if (current.flashMode != FlashMode.off) {
+        unawaited(repo.nativeCameraSetFlash('off'));
       }
 
       final latest = state.valueOrNull ?? current;
@@ -1884,6 +2011,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         latest.copyWith(
           lensDirection: targetDirection,
           flashMode: FlashMode.off,
+          isAeAfLocked: false,
           exposureOffset: nextOffset,
           minExposure: minExposure,
           maxExposure: maxExposure,
@@ -2180,20 +2308,32 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraResume());
   }
 
+  bool _isBackgrounded = false;
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycleState) {
     switch (lifecycleState) {
       case AppLifecycleState.paused:
       case AppLifecycleState.hidden:
       case AppLifecycleState.detached:
-        unawaited(_abandonInterruptedRecording());
-        unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraPause());
+        if (_isBackgrounded) return;
+        _isBackgrounded = true;
+        unawaited(_handleBackgroundTransition());
       case AppLifecycleState.resumed:
+        _isBackgrounded = false;
         unawaited(
           ref.read(cinemaCameraRepositoryProvider).nativeCameraResume(),
         );
       case AppLifecycleState.inactive:
         break;
+    }
+  }
+
+  Future<void> _handleBackgroundTransition() async {
+    // Always flush/finalize any active recording BEFORE pausing AVCaptureSession!
+    await _abandonInterruptedRecording();
+    if (!_disposed) {
+      await ref.read(cinemaCameraRepositoryProvider).nativeCameraPause();
     }
   }
 

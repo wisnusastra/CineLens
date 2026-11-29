@@ -144,19 +144,24 @@ List<double> fitCubeToMatrix(CubeLut lut) {
   // keeps the fit within a few thousand points and visually identical.
   final stride = count > 6000 ? (count / 6000).ceil() : 1;
 
+  final denom = (lut.size - 1).toDouble();
+  final size = lut.size;
   for (var i = 0; i < count; i += stride) {
-    final r = lut.rgb[i * 3];
-    final g = lut.rgb[i * 3 + 1];
-    final b = lut.rgb[i * 3 + 2];
-    final row = <double>[r, g, b, 1.0];
+    final inR = (i % size) / denom;
+    final inG = ((i ~/ size) % size) / denom;
+    final inB = (i ~/ (size * size)) / denom;
+    final outR = lut.rgb[i * 3];
+    final outG = lut.rgb[i * 3 + 1];
+    final outB = lut.rgb[i * 3 + 2];
+    final row = <double>[inR, inG, inB, 1.0];
 
     for (var a = 0; a < unknowns; a++) {
       for (var c = 0; c < unknowns; c++) {
         normal[a][c] += row[a] * row[c];
       }
-      rhs[0][a] += row[a] * r;
-      rhs[1][a] += row[a] * g;
-      rhs[2][a] += row[a] * b;
+      rhs[0][a] += row[a] * outR;
+      rhs[1][a] += row[a] * outG;
+      rhs[2][a] += row[a] * outB;
     }
   }
 

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/l10n/app_strings.dart';
 import '../../../../core/theme/app_theme.dart';
 
 /// First-install opening clip.
@@ -107,6 +108,7 @@ class _OpeningScreenState extends State<OpeningScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     final controller = _controller;
     final hasVideo = _ready &&
         !_failed &&
@@ -164,9 +166,9 @@ class _OpeningScreenState extends State<OpeningScreen> {
                     const Spacer(),
                     TextButton(
                       onPressed: _finish,
-                      child: const Text(
-                        'LEWATI',
-                        style: TextStyle(
+                      child: Text(
+                        s.skip,
+                        style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
@@ -203,9 +205,9 @@ class _OpeningScreenState extends State<OpeningScreen> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        child: const Text(
-                          'MULAI',
-                          style: TextStyle(
+                        child: Text(
+                          s.start,
+                          style: const TextStyle(
                             color: Colors.black,
                             fontSize: 13,
                             fontWeight: FontWeight.w900,
@@ -215,11 +217,10 @@ class _OpeningScreenState extends State<OpeningScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    const Text(
-                      'Opening hanya tampil sekali saat pertama kali membuka '
-                      'CineLens.',
+                    Text(
+                      s.openingNote,
                       textAlign: TextAlign.center,
-                      style: TextStyle(
+                      style: const TextStyle(
                         color: Colors.white54,
                         fontSize: 10,
                         height: 1.3,

@@ -38,10 +38,44 @@ class CinemaCameraRepository {
     final rawJson = prefs.getString(AppConstants.prefCustomTonesJson);
     if (rawJson == null || rawJson.isEmpty) return [];
 
-    final List<dynamic> decoded = jsonDecode(rawJson) as List<dynamic>;
-    return decoded
-        .map((item) => CinemaTone.fromJson(item as Map<String, dynamic>))
-        .toList();
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! List) return [];
+      final lutDir = await _lutDirectory();
+      final result = <CinemaTone>[];
+      var healedAny = false;
+      for (final item in decoded) {
+        if (item is! Map<String, dynamic>) continue;
+        try {
+          var tone = CinemaTone.fromJson(item);
+          if (tone.lutPath != null &&
+              tone.lutPath!.isNotEmpty &&
+              !await File(tone.lutPath!).exists()) {
+            final base = tone.lutPath!.split(RegExp(r'[/\\]')).last;
+            final candidate =
+                File('${lutDir.path}${Platform.pathSeparator}$base');
+            if (await candidate.exists()) {
+              tone = tone.copyWith(lutPath: candidate.path);
+              healedAny = true;
+            }
+          }
+          result.add(tone);
+        } catch (_) {
+          // Skip malformed entry instead of bricking CameraScreen!
+        }
+      }
+      if (healedAny) {
+        unawaited(
+          prefs.setString(
+            AppConstants.prefCustomTonesJson,
+            jsonEncode(result.map((t) => t.toJson()).toList()),
+          ),
+        );
+      }
+      return result;
+    } catch (_) {
+      return [];
+    }
   }
 
   Future<void> saveCustomTone(CinemaTone newTone) async {
@@ -1052,8 +1086,10 @@ class CinemaCameraRepository {
         File('${directory.path}${Platform.pathSeparator}$id.$extension');
 
     final source = File(sourcePath);
-    if (await source.exists()) {
-      if (source.absolute.path != target.absolute.path) {
+    if (!await source.exists()) {
+      throw Exception('File video hasil rekaman tidak ditemukan.');
+    }
+    if (source.absolute.path != target.absolute.path) {
         final tempDir = await getTemporaryDirectory();
         final isInMediaDir =
             sourcePath.contains('/${AppConstants.mediaFolderName}/') ||
@@ -1076,7 +1112,6 @@ class CinemaCameraRepository {
           await source.copy(target.path);
         }
       }
-    }
 
     final media = CapturedMedia(
       id: id,

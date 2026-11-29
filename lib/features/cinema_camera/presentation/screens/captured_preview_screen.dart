@@ -73,11 +73,16 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
     final controller = VideoPlayerController.file(File(path));
     try {
       await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
       await controller.setVolume(_isMuted ? 0.0 : 1.0);
       await controller.setLooping(true);
       await controller.play();
 
       if (!mounted) {
+        await controller.pause();
         await controller.dispose();
         return;
       }
@@ -124,18 +129,27 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
         intensity: widget.args.intensity,
         isAnamorphic: widget.args.isAnamorphic,
       );
+      var savedToPhotos = false;
       try {
         await repo.saveImageToIosGallery(bytes);
+        savedToPhotos = true;
       } catch (_) {}
       if (!mounted) return;
       setState(() => _didEdit = true);
+      final s = AppStrings.of(context);
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Frame 4K disimpan ke Galeri & Apple Photos.',
-              style: TextStyle(fontSize: 12),
+              savedToPhotos
+                  ? (s.isId
+                      ? 'Frame 4K disimpan ke Galeri & Apple Photos.'
+                      : '4K Frame saved to Gallery & Apple Photos.')
+                  : (s.isId
+                      ? 'Frame 4K disimpan ke Galeri CineLens.'
+                      : '4K Frame saved to CineLens Gallery.'),
+              style: const TextStyle(fontSize: 12),
             ),
             backgroundColor: AppTheme.cardDark,
             behavior: SnackBarBehavior.floating,
@@ -167,17 +181,22 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
     _videoController?.pause();
     final edited = await context.push<bool>(
       '/editor',
-      extra: PhotoEditorArgs(path: path, isVideo: _isVideo),
+      extra: PhotoEditorArgs(
+        path: path,
+        isVideo: _isVideo,
+        bakedToneName: widget.args.tone.name,
+      ),
     );
     if (!mounted) return;
     if (edited == true) {
       setState(() => _didEdit = true);
+      final s = AppStrings.of(context);
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             content: Text(
-              AppStrings.of(context).saveToGalleryOnly,
+              s.isId ? 'Hasil edit disimpan.' : 'Edited copy saved.',
               style: const TextStyle(fontSize: 12),
             ),
             backgroundColor: AppTheme.cardDark,
@@ -191,7 +210,12 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _close();
+      },
+      child: Scaffold(
       backgroundColor: AppTheme.backgroundBlack,
       appBar: AppBar(
         backgroundColor: AppTheme.backgroundBlack,
@@ -329,6 +353,7 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -419,39 +444,46 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen> {
       );
     }
 
+    final rawRatio = controller.value.aspectRatio;
+    final safeRatio =
+        (rawRatio.isFinite && rawRatio > 0.05) ? rawRatio : (16.0 / 9.0);
+
     return ColoredBox(
       color: Colors.black,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
-          setState(() {
-            if (controller.value.isPlaying) {
-              controller.pause();
-            } else {
-              controller.play();
-            }
-          });
+          if (controller.value.isPlaying) {
+            controller.pause();
+          } else {
+            controller.play();
+          }
         },
         child: Center(
           child: AspectRatio(
-            aspectRatio: controller.value.aspectRatio,
+            aspectRatio: safeRatio,
             child: Stack(
               alignment: Alignment.center,
               children: [
                 VideoPlayer(controller),
-                if (!controller.value.isPlaying)
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: const BoxDecoration(
-                      color: Colors.black54,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      CupertinoIcons.play_fill,
-                      color: Colors.white,
-                      size: 34,
-                    ),
-                  ),
+                ValueListenableBuilder<VideoPlayerValue>(
+                  valueListenable: controller,
+                  builder: (_, value, __) {
+                    if (value.isPlaying) return const SizedBox.shrink();
+                    return Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: const BoxDecoration(
+                        color: Colors.black54,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.play_fill,
+                        color: Colors.white,
+                        size: 34,
+                      ),
+                    );
+                  },
+                ),
                 Positioned(
                   right: 12,
                   bottom: 12,

@@ -146,14 +146,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   double _videoDurationSeconds = 0.0;
   double _videoScrubSeconds = 0.0;
   Timer? _scrubDebounce;
+  int _scrubToken = 0;
 
-  static const FilmLook _neutralFilm = FilmLook(
-    grain: 0,
-    grainSize: 0,
-    halation: 0,
-    bloom: 0,
-    vignette: 0,
-  );
+  static const FilmLook _neutralFilm = FilmLook.neutral;
 
   PhotoEdit _edit = PhotoEdit.neutral;
   FilmLook _film = _neutralFilm;
@@ -216,11 +211,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   void _captureUndoPoint({bool immediate = false}) {
     if (immediate) {
+      if (_pendingUndoBase != null) {
+        _commitPendingUndo();
+      }
       _pushUndo(_currentSnapshot());
-      _pendingUndoBase = null;
       return;
     }
     _pendingUndoBase ??= _currentSnapshot();
+    _redoStack.clear();
   }
 
   void _commitPendingUndo() {
@@ -238,6 +236,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     _redoStack.clear();
   }
 
+  bool get _canUndo => _undoStack.isNotEmpty || _pendingUndoBase != null;
+
+  void _syncSignatureController() {
+    if (_signatureController.text != _edit.frameCustomText) {
+      _signatureController.text = _edit.frameCustomText;
+    }
+  }
+
   void _undo() {
     _commitPendingUndo();
     if (_undoStack.isEmpty) return;
@@ -251,6 +257,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       _stockEffects = previous.stockEffects;
       _ensureValidSelectedMask();
     });
+    _syncSignatureController();
     _scheduleRender(recordUndo: false);
   }
 
@@ -266,6 +273,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       _stockEffects = next.stockEffects;
       _ensureValidSelectedMask();
     });
+    _syncSignatureController();
     _scheduleRender(recordUndo: false);
   }
 
@@ -348,15 +356,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   void _onVideoScrubChanged(double seconds) {
     setState(() => _videoScrubSeconds = seconds);
     _scrubDebounce?.cancel();
+    final token = ++_scrubToken;
     _scrubDebounce = Timer(const Duration(milliseconds: 120), () async {
       try {
         final orig = await ref.read(photoEditorRepositoryProvider).loadPreview(
               path: widget.args.path,
               isVideo: true,
               maxDimension: 1400,
-              timestampSeconds: _videoScrubSeconds,
+              timestampSeconds: seconds,
             );
-        if (!mounted) return;
+        if (!mounted || token != _scrubToken) return;
         setState(() => _original = orig);
         await _render();
       } catch (_) {}
@@ -759,10 +768,17 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     }
   }
 
+  PhotoEdit _portableEdit(PhotoEdit source) {
+    final portableMasks =
+        source.masks.where((m) => !m.isAiMask).toList(growable: false);
+    if (portableMasks.length == source.masks.length) return source;
+    return source.copyWith(masks: portableMasks);
+  }
+
   void _copySettings() {
     EditClipboardStore.copy(
       CopiedEditSettings(
-        edit: _edit,
+        edit: _portableEdit(_edit),
         toneId: _toneId,
         toneIntensity: _toneIntensity,
         stockEffects: _stockEffects,
@@ -780,59 +796,33 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     }
     _captureUndoPoint(immediate: true);
     setState(() {
-      _edit = copied.edit;
+      _edit = _portableEdit(copied.edit);
       _toneId = copied.toneId;
       _toneIntensity = copied.toneIntensity;
       _stockEffects = copied.stockEffects;
       _film = copied.film;
       _ensureValidSelectedMask();
     });
+    _syncSignatureController();
     _scheduleRender(recordUndo: false);
     _toast('Setelan edit ditempel (Paste Settings).');
   }
 
   Future<void> _promptSavePreset() async {
-    final controller = TextEditingController();
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.surfaceDark,
-        title: const Text(
-          'Simpan Preset Edit',
-          style: TextStyle(color: AppTheme.textPrimary, fontSize: 15),
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Misal: Street Moody / Warm Portrait',
-            hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Batal', style: TextStyle(color: Colors.white54)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.cinemaAmber),
-            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
-            child: const Text('Simpan', style: TextStyle(color: Colors.black)),
-          ),
-        ],
-      ),
+      builder: (_) => const _SavePresetDialog(),
     );
-    controller.dispose();
     if (name == null || name.isEmpty || !mounted) return;
 
     final preset = SavedEditPreset(
       id: 'edit_preset_${DateTime.now().millisecondsSinceEpoch}',
       name: name,
-      edit: _edit,
+      edit: _portableEdit(_edit),
       toneId: _toneId,
       toneIntensity: _toneIntensity,
       stockEffects: _stockEffects,
+      film: _film,
     );
     final updated = await EditClipboardStore.savePreset(preset);
     if (!mounted) return;
@@ -843,12 +833,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   void _applySavedPreset(SavedEditPreset preset) {
     _captureUndoPoint(immediate: true);
     setState(() {
-      _edit = preset.edit;
+      _edit = _portableEdit(preset.edit);
       _toneId = preset.toneId;
       _toneIntensity = preset.toneIntensity;
       _stockEffects = preset.stockEffects;
+      _film = preset.film;
       _ensureValidSelectedMask();
     });
+    _syncSignatureController();
     _scheduleRender(recordUndo: false);
     _toast('Preset "${preset.name}" diterapkan.');
   }
@@ -1011,6 +1003,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       final toneName = tone.id == 'standard' ? 'Standar' : tone.name;
       final payload = _payload();
 
+      final isAnamorphic = _edit.cropAspect == '2.39:1';
       if (_isVideo) {
         final path = await repository.exportVideo(
           path: widget.args.path,
@@ -1022,7 +1015,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           toneId: tone.id,
           toneName: toneName,
           intensity: _toneIntensity,
-          isAnamorphic: false,
+          isAnamorphic: isAnamorphic,
         );
         if (toPhotos) {
           try {
@@ -1044,7 +1037,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           toneId: tone.id,
           toneName: toneName,
           intensity: _toneIntensity,
-          isAnamorphic: false,
+          isAnamorphic: isAnamorphic,
         );
         // When native Swift already saved the 10-bit Display P3 `.heic` (with
         // automatic JPEG fallback), skip the duplicate 8-bit JPEG Photos save!
@@ -1057,6 +1050,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         }
       }
 
+      unawaited(ref.read(cinemaCameraProvider.notifier).refreshLatestThumb());
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (error) {
@@ -1079,6 +1073,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       _selectedMaskId = null;
       _renderError = null;
     });
+    _syncSignatureController();
     _scheduleRender(recordUndo: false);
   }
 
@@ -1090,10 +1085,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    return Scaffold(
+    return PopScope(
+      canPop: !_exporting,
+      child: Scaffold(
       backgroundColor: AppTheme.backgroundBlack,
       appBar: AppBar(
         backgroundColor: AppTheme.backgroundBlack,
+        titleSpacing: 4,
         leading: IconButton(
           icon: const Icon(Icons.close_rounded, color: Colors.white),
           onPressed: () {
@@ -1103,20 +1101,26 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         ),
         title: Text(
           _isVideo ? s.editVideo : s.editPhoto,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
         ),
         actions: [
           IconButton(
             tooltip: s.undo,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
             icon: Icon(
               Icons.undo_rounded,
               size: 19,
-              color: _undoStack.isNotEmpty ? Colors.white : Colors.white24,
+              color: _canUndo ? Colors.white : Colors.white24,
             ),
-            onPressed: _exporting || _undoStack.isEmpty ? null : _undo,
+            onPressed: _exporting || !_canUndo ? null : _undo,
           ),
           IconButton(
             tooltip: s.redo,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
             icon: Icon(
               Icons.redo_rounded,
               size: 19,
@@ -1126,6 +1130,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           ),
           IconButton(
             tooltip: s.auto,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
             icon: _autoToning
                 ? const SizedBox(
                     width: 16,
@@ -1146,6 +1152,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           ),
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_horiz_rounded, color: Colors.white),
+            padding: EdgeInsets.zero,
             color: AppTheme.surfaceDark,
             onSelected: (value) {
               switch (value) {
@@ -1282,6 +1289,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           SafeArea(child: _buildBody()),
           if (_exporting) _buildExportOverlay(),
         ],
+      ),
       ),
     );
   }
@@ -1461,7 +1469,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           if (_isVideo && !_splitCompare)
             Positioned(
               left: 8,
-              top: _showHistogram && _scopes.isNotEmpty ? 80 : 8,
+              top: _showHistogram && _scopes.isNotEmpty ? 116 : 8,
               child: _chip('VIDEO'),
             ),
 
@@ -1758,11 +1766,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                   await ref
                       .read(cinemaCameraRepositoryProvider)
                       .savePhotographerSignature(text);
+                  if (!mounted) return;
                   _update(
                     _edit.copyWith(frameCustomText: text),
                     immediateUndo: true,
                   );
-                  if (!mounted) return;
                   ScaffoldMessenger.of(context)
                     ..hideCurrentSnackBar()
                     ..showSnackBar(
@@ -3647,6 +3655,62 @@ class EditorPrimaryButton extends StatelessWidget {
           fontWeight: FontWeight.w700,
         ),
       ),
+    );
+  }
+}
+
+/// Owns its [TextEditingController] lifecycle inside dialog State so closing
+/// animation never touches a prematurely disposed controller.
+class _SavePresetDialog extends StatefulWidget {
+  const _SavePresetDialog();
+
+  @override
+  State<_SavePresetDialog> createState() => _SavePresetDialogState();
+}
+
+class _SavePresetDialogState extends State<_SavePresetDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.of(context).pop(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppTheme.surfaceDark,
+      title: const Text(
+        'Simpan Preset Edit',
+        style: TextStyle(color: AppTheme.textPrimary, fontSize: 15),
+      ),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        style: const TextStyle(color: Colors.white),
+        decoration: const InputDecoration(
+          hintText: 'Misal: Street Moody / Warm Portrait',
+          hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Batal', style: TextStyle(color: Colors.white54)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: AppTheme.cinemaAmber),
+          onPressed: _submit,
+          child: const Text('Simpan', style: TextStyle(color: Colors.black)),
+        ),
+      ],
     );
   }
 }

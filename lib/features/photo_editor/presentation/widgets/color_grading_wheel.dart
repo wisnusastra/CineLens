@@ -39,7 +39,7 @@ class ColorGradingWheel extends StatelessWidget {
   Widget build(BuildContext context) {
     return GestureDetector(
       onDoubleTap: () => onChanged(ColorWheelGrade.neutral),
-      onPanDown: (details) => _updateFromLocal(details.localPosition),
+      onPanStart: (details) => _updateFromLocal(details.localPosition),
       onPanUpdate: (details) => _updateFromLocal(details.localPosition),
       child: SizedBox(
         width: size,

@@ -206,7 +206,7 @@ class _WaveformPainter extends CustomPainter {
 
     for (var c = 0; c < cols; c++) {
       for (var r = 0; r < rows; r++) {
-        final idx = c * rows + r;
+        final idx = r * cols + c;
         if (idx >= rawGrid.length) continue;
         final intensity = rawGrid[idx].clamp(0.0, 1.0);
         if (intensity < 0.04) continue;
@@ -271,18 +271,37 @@ class _VectorscopePainter extends CustomPainter {
         ..strokeWidth = 1.0,
     );
 
-    final pts = _doubleList(scopes['vectorscope']);
-    if (pts.length < 2) return;
+    final rawVec = scopes['vectorscope'];
+    if (rawVec is! List || rawVec.isEmpty) return;
 
     final dotPaint = Paint()
       ..color = const Color(0xFF4ADE80).withValues(alpha: 0.55)
       ..style = PaintingStyle.fill;
-    for (var i = 0; i + 1 < pts.length; i += 2) {
-      final cb = pts[i].clamp(-0.5, 0.5) * 2.0; // -1..1
-      final cr = pts[i + 1].clamp(-0.5, 0.5) * 2.0; // -1..1
-      final x = center.dx + cb * radius;
-      final y = center.dy - cr * radius;
-      canvas.drawCircle(Offset(x, y), 1.1, dotPaint);
+    if (rawVec.first is List) {
+      // Nested [[cb, cr], ...] pairs returned by Swift computeScopes.
+      for (final item in rawVec) {
+        if (item is List && item.length >= 2) {
+          final rawCb = item[0];
+          final rawCr = item[1];
+          if (rawCb is num && rawCr is num) {
+            final cb = rawCb.toDouble().clamp(-0.5, 0.5) * 2.0;
+            final cr = rawCr.toDouble().clamp(-0.5, 0.5) * 2.0;
+            final x = center.dx + cb * radius;
+            final y = center.dy - cr * radius;
+            canvas.drawCircle(Offset(x, y), 1.1, dotPaint);
+          }
+        }
+      }
+    } else {
+      // Flat [cb0, cr0, cb1, cr1, ...] fallback.
+      final pts = _doubleList(rawVec);
+      for (var i = 0; i + 1 < pts.length; i += 2) {
+        final cb = pts[i].clamp(-0.5, 0.5) * 2.0; // -1..1
+        final cr = pts[i + 1].clamp(-0.5, 0.5) * 2.0; // -1..1
+        final x = center.dx + cb * radius;
+        final y = center.dy - cr * radius;
+        canvas.drawCircle(Offset(x, y), 1.1, dotPaint);
+      }
     }
   }
 

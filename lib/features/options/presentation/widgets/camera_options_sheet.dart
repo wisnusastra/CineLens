@@ -504,15 +504,26 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
         GestureDetector(
           onTap: () async {
             if (haptics) HapticFeedback.selectionClick();
-            final added = await notifier.importCubeLuts();
-            if (!context.mounted || added == 0) return;
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('$added .cube LUT imported'),
-                backgroundColor: AppTheme.cardDark,
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
+            try {
+              final added = await notifier.importCubeLuts();
+              if (!context.mounted || added == 0) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('$added .cube LUT imported'),
+                  backgroundColor: AppTheme.cardDark,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            } catch (error) {
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Import .cube gagal: $error'),
+                  backgroundColor: AppTheme.cinemaRed,
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+            }
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -584,7 +595,9 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           value: look.filmicRollOff,
           onChanged: (v) => update(look.copyWith(filmicRollOff: v)),
         ),
-        if (!look.useStockEffects) ...[
+        if (!look.useStockEffects ||
+            state.selectedTone.isLutTone ||
+            state.selectedTone.isCustom) ...[
           const SizedBox(height: 4),
           _CompactSliderRow(
             label: s.grain,
@@ -756,6 +769,11 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               onTap: () {
                 if (haptics) HapticFeedback.selectionClick();
                 optionsNotifier.setGridType(type);
+                if (type == GridOverlayType.none && state.showGrid) {
+                  notifier.toggleGrid();
+                } else if (type != GridOverlayType.none && !state.showGrid) {
+                  notifier.toggleGrid();
+                }
               },
             );
           }).toList(),

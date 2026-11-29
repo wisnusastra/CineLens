@@ -28,8 +28,10 @@ class ToneCurveEditor extends StatefulWidget {
 
 class _ToneCurveEditorState extends State<ToneCurveEditor> {
   int? _dragging;
+  List<CurvePoint>? _dragPoints;
 
   List<CurvePoint> get _points {
+    if (_dragPoints != null) return _dragPoints!;
     if (widget.points.length >= 2) return widget.points;
     return const <CurvePoint>[
       CurvePoint(0, 0),
@@ -52,12 +54,26 @@ class _ToneCurveEditorState extends State<ToneCurveEditor> {
     widget.onChanged(sorted);
   }
 
+  void _handleTap(Offset local, Size size) {
+    final target = _normalize(local, size);
+    for (final point in _points) {
+      if ((point.x - target.dx).abs() + (point.y - target.dy).abs() < 0.06) {
+        return;
+      }
+    }
+    final points = List<CurvePoint>.of(_points)
+      ..add(CurvePoint(target.dx, target.dy))
+      ..sort((a, b) => a.x.compareTo(b.x));
+    _commit(points);
+  }
+
   void _handleStart(Offset local, Size size) {
     final target = _normalize(local, size);
+    final current = List<CurvePoint>.of(_points);
     var best = -1;
     var bestDistance = 0.075;
-    for (var index = 0; index < _points.length; index++) {
-      final point = _points[index];
+    for (var index = 0; index < current.length; index++) {
+      final point = current[index];
       final distance =
           (point.x - target.dx).abs() + (point.y - target.dy).abs();
       if (distance < bestDistance) {
@@ -67,32 +83,47 @@ class _ToneCurveEditorState extends State<ToneCurveEditor> {
     }
 
     if (best >= 0) {
-      setState(() => _dragging = best);
+      setState(() {
+        _dragPoints = current;
+        _dragging = best;
+      });
       return;
     }
 
-    final points = List<CurvePoint>.of(_points)
+    current
       ..add(CurvePoint(target.dx, target.dy))
       ..sort((a, b) => a.x.compareTo(b.x));
-    _commit(points);
     final inserted =
-        points.indexWhere((point) => (point.x - target.dx).abs() < 0.0001);
-    setState(() => _dragging = inserted < 0 ? null : inserted);
+        current.indexWhere((point) => (point.x - target.dx).abs() < 0.0001);
+    setState(() {
+      _dragPoints = current;
+      _dragging = inserted < 0 ? null : inserted;
+    });
+    _commit(current);
   }
 
   void _handleUpdate(Offset local, Size size) {
     final index = _dragging;
-    if (index == null || index >= _points.length) return;
+    final working = _dragPoints ?? List<CurvePoint>.of(_points);
+    if (index == null || index >= working.length) return;
 
     final target = _normalize(local, size);
-    final points = List<CurvePoint>.of(_points);
-    final lower = index > 0 ? points[index - 1].x + 0.004 : 0.0;
-    final upper = index < points.length - 1 ? points[index + 1].x - 0.004 : 1.0;
+    final lower = index > 0 ? working[index - 1].x + 0.004 : 0.0;
+    final upper =
+        index < working.length - 1 ? working[index + 1].x - 0.004 : 1.0;
     final x = upper <= lower
         ? target.dx.clamp(0.0, 1.0)
         : target.dx.clamp(lower, upper);
-    points[index] = CurvePoint(x, target.dy.clamp(0.0, 1.0));
-    _commit(points);
+    working[index] = CurvePoint(x, target.dy.clamp(0.0, 1.0));
+    setState(() => _dragPoints = List<CurvePoint>.of(working));
+    _commit(working);
+  }
+
+  void _handleEnd() {
+    setState(() {
+      _dragging = null;
+      _dragPoints = null;
+    });
   }
 
   void _handleLongPress(Offset local, Size size) {
@@ -113,7 +144,10 @@ class _ToneCurveEditorState extends State<ToneCurveEditor> {
     if (best < 0) return;
 
     final points = List<CurvePoint>.of(_points)..removeAt(best);
-    setState(() => _dragging = null);
+    setState(() {
+      _dragging = null;
+      _dragPoints = null;
+    });
     _commit(points);
   }
 
@@ -139,11 +173,13 @@ class _ToneCurveEditorState extends State<ToneCurveEditor> {
             height: size.height,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onTapUp: (details) => _handleTap(details.localPosition, size),
               onPanStart: (details) =>
                   _handleStart(details.localPosition, size),
               onPanUpdate: (details) =>
                   _handleUpdate(details.localPosition, size),
-              onPanEnd: (_) => setState(() => _dragging = null),
+              onPanEnd: (_) => _handleEnd(),
+              onPanCancel: _handleEnd,
               onLongPressStart: (details) =>
                   _handleLongPress(details.localPosition, size),
               child: CustomPaint(

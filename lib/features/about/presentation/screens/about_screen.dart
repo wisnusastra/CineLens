@@ -12,7 +12,7 @@ class AboutScreen extends StatelessWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.8.2 PRO';
+  static const String appVersion = '3.9.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -46,8 +46,27 @@ class AboutScreen extends StatelessWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.8.2 PRO',
+        version: 'v3.9.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Audit Menyeluruh Seluruh Script Swift & Dart (~33.000 Baris) — 40+ Perbaikan Kritis:',
+                'Stabilitas Native Kamera & Audio (Swift): fix crash mirroring foto kamera depan, fix crash `CMTime` Manual Exposure, aktifkan 60fps sejati (`.inputPriority`), harmonik Anti-Flicker 50Hz/60Hz hingga 1/12800s (siang terik), fix audio stereo 48kHz/Bluetooth & timestamp Pause/Resume, fix izin kamera pertama kali, dan cegah musik latar terpotong saat mode Foto',
+                'Fix Editor & Export Pipeline: fix heap buffer overflow Normalisasi Audio `-14 LUFS`, fix GPU timeout Lens Blur 48MP/4K, pertahankan metadata EXIF/TIFF/GPS pada export JPEG & 10-bit HEIF + import PHPicker, fix sRGB Social Export, fix B&W Split-Toning, fix HSL chroma-gating (awan/abu-abu tidak lagi berubah warna), fix `Match Color` NaN, dan fix preview watermark Video Editor',
+                'Fix Broadcast Scopes & Interaksi Editor: fix Vectorscope kosong (parsing nested `[cb, cr]`) & Waveform terbalik 90°, fix crash dialog Simpan Preset, fix Undo/Redo + simpan FilmLook di preset + saring AI Mask saat Copy/Paste/Batch, fix pinch-zoom tidak lagi meloncatkan EV, dan proteksi `PopScope` selama export',
+                'Fix Galeri, Preview & UI Responsive: fix ikon Play/Pause nyangkut di Video Preview, auto-unlock orientasi jika rekam berhenti di background, fix `RenderFlex` overflow di kamera & batch bar Galeri, sinkronisasi tombol Grid, dan pemulihan otomatis resep `C1–C4` dalam 1 rebuild',
+              ]
+            : const [
+                'Exhaustive Full-Codebase Audit (~33,000 lines of Swift & Dart) — 40+ Verified Fixes:',
+                'Native Camera & Recording Engine (Swift): fixed front-cam mirror crash, CMTime-clamped Manual Exposure, true 60fps format selection, daylight Anti-Flicker harmonics up to 1/12800s, native 48kHz stereo/BT audio + monotonic Pause/Resume PTS, first-launch camera TCC threading, and non-intrusive Photo audio session',
+                'Photo/Video Editor & Export Hardening: fixed `-14 LUFS` audio heap buffer overflow, eliminated 48MP/4K Lens Blur GPU timeouts, preserved EXIF/TIFF/GPS across JPEG/10-bit HEIF/PHPicker, fixed true sRGB Social Export, B&W Split-Toning order, neutral-grey HSL chroma gating, `Match Color` NaN guard, and Video Editor watermark preview parity',
+                'Broadcast Scopes & Editor UX: fixed blank Vectorscope (`[[cb, cr]]` parser) & transposed Waveform, fixed Save Preset dialog controller crash, hardened Undo/Redo + saved `FilmLook` in presets + stripped media-specific AI masks on copy/batch, fixed pinch-to-zoom EV jump, and blocked mid-export swipe-back',
+                'Gallery, Preview & Responsive Polish: fixed stuck Video Preview play icon, auto-unlock orientation after background abort, fixed narrow-screen `RenderFlex` overflows in Camera & Gallery batch bar, synced Grid toggles, and collapsed `C1–C4` recipe recall into a single session rebuild',
+              ],
+      ),
+      (
+        version: 'v3.8.2 PRO',
+        tag: 'HOTFIX',
         items: isId
             ? const [
                 'Fix Total Error Preview Video (-17913) & GalException Apple Photos: setelah 0-byte APFS move dari /tmp/ ke Galeri CineLens, path final yang valid (`stored.path`) kini diteruskan konsisten ke Apple Photos maupun layar Preview Video (HEVC & ProRes)',

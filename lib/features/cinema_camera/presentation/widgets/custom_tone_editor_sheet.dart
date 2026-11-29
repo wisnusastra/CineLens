@@ -28,10 +28,13 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
     0xFFF472B6,
   ];
 
+  bool _isSaving = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       ref.read(cinemaCameraProvider.notifier).updateLiveCustomDraft(_params);
     });
   }
@@ -40,11 +43,6 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
   void dispose() {
     _nameController.dispose();
     _refController.dispose();
-    // Dragging the sheet away or tapping outside bypasses the cancel button, so
-    // the live draft has to be cleared here as well. Otherwise the viewfinder
-    // stays on the draft matrix and tone/intensity changes look like they do
-    // nothing. The notifier is captured first because `ref` is gone by the
-    // time the microtask runs.
     final notifier = ref.read(cinemaCameraProvider.notifier);
     Future.microtask(() => notifier.updateLiveCustomDraft(null));
     super.dispose();
@@ -56,35 +54,46 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
   }
 
   Future<void> _savePreset() async {
-    final rawName = _nameController.text.trim();
-    final presetName = rawName.isEmpty ? 'MY FILM LUT' : rawName;
+    if (_isSaving) return;
+    _isSaving = true;
+    try {
+      final rawName = _nameController.text.trim();
+      final presetName = rawName.isEmpty ? 'MY FILM LUT' : rawName;
 
-    await ref.read(cinemaCameraProvider.notifier).createAndSelectCustomTone(
-          name: presetName,
-          filmReference: _refController.text,
-          accentColorHex: _selectedBadgeColor,
-          parameters: _params,
-        );
+      await ref.read(cinemaCameraProvider.notifier).createAndSelectCustomTone(
+            name: presetName,
+            filmReference: _refController.text,
+            accentColorHex: _selectedBadgeColor,
+            parameters: _params,
+          );
 
-    if (mounted) {
-      Navigator.of(context).pop();
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      _isSaving = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final maxH = MediaQuery.sizeOf(context).height * 0.85;
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceDark.withValues(alpha: 0.94),
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(
-          color: AppTheme.cinemaAmber.withValues(alpha: 0.35),
-        ),
-      ),
-      child: SingleChildScrollView(
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
+          decoration: BoxDecoration(
+            color: AppTheme.surfaceDark.withValues(alpha: 0.94),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border.all(
+              color: AppTheme.cinemaAmber.withValues(alpha: 0.35),
+            ),
+          ),
+          child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -273,6 +282,8 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
               ],
             ),
           ],
+        ),
+      ),
         ),
       ),
     );

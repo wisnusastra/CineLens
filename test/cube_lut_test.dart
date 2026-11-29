@@ -74,5 +74,25 @@ void main() {
       expect(matrix[14], closeTo(0.0, 1e-6));
       expect(matrix[18], 1.0);
     });
+
+    test('non-identity cube fits the true input->output affine transform', () {
+      const scaledCube = '''
+TITLE "Scaled Warm"
+LUT_3D_SIZE 2
+0.0 0.0 0.0
+0.8 0.0 0.0
+0.0 0.9 0.0
+0.8 0.9 0.0
+0.0 0.0 0.6
+0.8 0.0 0.6
+0.0 0.9 0.6
+0.8 0.9 0.6
+''';
+      final matrix = fitCubeToMatrix(parseCubeLut(scaledCube));
+
+      expect(matrix[0], closeTo(0.8, 1e-5));
+      expect(matrix[6], closeTo(0.9, 1e-5));
+      expect(matrix[12], closeTo(0.6, 1e-5));
+    });
   });
 }

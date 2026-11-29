@@ -212,7 +212,7 @@ class LiveCameraScopeMini extends StatelessWidget {
 
   List<double> _toDoubles(dynamic raw) {
     if (raw is! List) return const <double>[];
-    return raw.map((e) => (e as num).toDouble()).toList();
+    return raw.map((e) => e is num ? e.toDouble() : 0.0).toList();
   }
 }
 
@@ -225,7 +225,7 @@ class _MiniHistPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (r.isEmpty || size.isEmpty) return;
+    if ((r.isEmpty && g.isEmpty && b.isEmpty) || size.isEmpty) return;
 
     void drawChannel(List<double> bins, Color color) {
       if (bins.isEmpty) return;
@@ -372,14 +372,25 @@ class TactileRulerSlider extends StatelessWidget {
 
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onHorizontalDragUpdate: (d) =>
-                    updateFromDx(d.localPosition.dx),
-                onHorizontalDragEnd: (_) => onChangeEnd?.call(),
-                onTapDown: (d) {
+                onHorizontalDragStart: (d) {
+                  if (!enabled) return;
                   if (haptics) HapticFeedback.selectionClick();
                   updateFromDx(d.localPosition.dx);
                 },
-                onTapUp: (_) => onChangeEnd?.call(),
+                onHorizontalDragUpdate: (d) =>
+                    updateFromDx(d.localPosition.dx),
+                onHorizontalDragEnd: (_) {
+                  if (enabled) onChangeEnd?.call();
+                },
+                onHorizontalDragCancel: () {
+                  if (enabled) onChangeEnd?.call();
+                },
+                onTapUp: (d) {
+                  if (!enabled) return;
+                  if (haptics) HapticFeedback.selectionClick();
+                  updateFromDx(d.localPosition.dx);
+                  onChangeEnd?.call();
+                },
                 child: SizedBox(
                   height: 26,
                   child: CustomPaint(

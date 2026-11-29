@@ -730,6 +730,8 @@ final class ExportProgressReporter {
         self?.pauseDopTelemetry()
         self?.nativeEngine?.dispose()
         self?.nativeEngine = nil
+        self?.activeDevice = nil
+        self?.activeSession = nil
         result(true)
 
       default:
@@ -793,6 +795,7 @@ final class ExportProgressReporter {
       object: nil,
       queue: .main
     ) { [weak self] notification in
+      if self?.nativeEngine != nil { return }
       // The plugin also runs a separate audio-only session; its start/stop
       // must not reset the video session's stabilisation indicator.
       guard let session = notification.object as? AVCaptureSession,
@@ -1010,21 +1013,22 @@ final class ExportProgressReporter {
       }
 
       let format = device.activeFormat
-      let minSeconds = CMTimeGetSeconds(format.minExposureDuration)
-      let maxSeconds = CMTimeGetSeconds(format.maxExposureDuration)
-      let clampedSeconds = min(max(seconds, minSeconds), maxSeconds)
-      let clampedISO = min(max(Float(iso), format.minISO), format.maxISO)
+      let minDuration = format.minExposureDuration
+      let maxDuration = format.maxExposureDuration
+      let safeSeconds = seconds.isFinite ? max(seconds, 0.00001) : (1.0 / 50.0)
+      let requestedTime = CMTime(seconds: safeSeconds, preferredTimescale: 1_000_000_000)
+      let clampedDuration = CMTimeMaximum(minDuration, CMTimeMinimum(maxDuration, requestedTime))
+      let clampedSeconds = CMTimeGetSeconds(clampedDuration)
+      let clampedISO = min(max(Float(iso.isFinite ? iso : 100.0), format.minISO), format.maxISO)
 
+      // Disengage Anti-Flicker BEFORE writing custom exposure so sessionQueue never overwrites us.
+      self.nativeEngine?.setManualExposureActive(true)
       device.setExposureModeCustom(
-        duration: CMTime(
-          seconds: clampedSeconds,
-          preferredTimescale: 1_000_000
-        ),
+        duration: clampedDuration,
         iso: clampedISO,
         completionHandler: nil
       )
       self.manualExposure = (seconds: clampedSeconds, iso: Double(clampedISO))
-      self.nativeEngine?.setManualExposureActive(true)
 
       return [
         "seconds": clampedSeconds,
@@ -2075,7 +2079,8 @@ final class ExportProgressReporter {
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let rawDir = docs.appendingPathComponent("cinelens_raw", isDirectory: true)
             try? FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
-            let dngUrl = rawDir.appendingPathComponent("CINELENS_RAW_STACK_\(Int(Date().timeIntervalSince1970)).dng")
+            let dngUid = UUID().uuidString.prefix(6).lowercased()
+            let dngUrl = rawDir.appendingPathComponent("CINELENS_RAW_STACK_\(Int(Date().timeIntervalSince1970))_\(dngUid).dng")
             try? primaryData.write(to: dngUrl, options: .atomic)
           }
 
@@ -2210,7 +2215,8 @@ final class ExportProgressReporter {
           let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
           let rawDir = docs.appendingPathComponent("cinelens_raw", isDirectory: true)
           try? FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
-          let dngUrl = rawDir.appendingPathComponent("CINELENS_RAW_\(Int(Date().timeIntervalSince1970)).dng")
+          let dngUid = UUID().uuidString.prefix(6).lowercased()
+          let dngUrl = rawDir.appendingPathComponent("CINELENS_RAW_\(Int(Date().timeIntervalSince1970))_\(dngUid).dng")
           try? rawData.write(to: dngUrl, options: .atomic)
         }
         guard let source = useHardwareDepthPortrait
@@ -2510,23 +2516,44 @@ final class ExportProgressReporter {
     // with visually identical 10-bit precision and 2.5× faster Photos loading).
     let heifQuality = min(clampedQuality, 0.92)
     var savedHeifToPhotos = false
-    if heif10Bit,
-       let heifData: Data = try? context.heif10Representation(
-         of: output,
-         colorSpace: colorSpace,
-         options: [
-           CIImageRepresentationOption(
-             rawValue: kCGImageDestinationLossyCompressionQuality as String
-           ): CGFloat(heifQuality)
-         ]
-       ) {
-      let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      let dir = docs.appendingPathComponent("cinelens_10bit", isDirectory: true)
-      try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      let heicUrl = dir.appendingPathComponent("CINELENS_10BIT_\(Int(Date().timeIntervalSince1970)).heic")
-      try? heifData.write(to: heicUrl, options: Data.WritingOptions.atomic)
-      AppDelegate.saveRawHeifToPhotosIfAuthorized(heifData)
-      savedHeifToPhotos = true
+    if heif10Bit {
+      var heifImage = output
+      if let srcBytes = sourceMetadataBytes,
+         let src = CGImageSourceCreateWithData(srcBytes as CFData, nil),
+         let rawProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
+        var cleaned: [String: Any] = [kCGImagePropertyOrientation as String: 1]
+        if let exif = rawProps[kCGImagePropertyExifDictionary as String] {
+          cleaned[kCGImagePropertyExifDictionary as String] = exif
+        }
+        if let tiff = rawProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+          var t = tiff
+          t[kCGImagePropertyTIFFOrientation as String] = 1
+          cleaned[kCGImagePropertyTIFFDictionary as String] = t
+        }
+        if let gps = rawProps[kCGImagePropertyGPSDictionary as String] {
+          cleaned[kCGImagePropertyGPSDictionary as String] = gps
+        }
+        heifImage = output.settingProperties(cleaned)
+      }
+      if let heifData: Data = try? context.heif10Representation(
+        of: heifImage,
+        colorSpace: colorSpace,
+        options: [
+          CIImageRepresentationOption(
+            rawValue: kCGImageDestinationLossyCompressionQuality as String
+          ): CGFloat(heifQuality)
+        ]
+      ) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("cinelens_10bit", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let heicUrl = dir.appendingPathComponent(
+          "CINELENS_10BIT_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).heic"
+        )
+        try? heifData.write(to: heicUrl, options: Data.WritingOptions.atomic)
+        AppDelegate.saveRawHeifToPhotosIfAuthorized(heifData)
+        savedHeifToPhotos = true
+      }
     }
 
     guard let cgImage = context.createCGImage(
@@ -2621,17 +2648,21 @@ final class ExportProgressReporter {
     var naturalSize = CGSize.zero
     var detectedRate = frameRate
 
-    if let track = try? await asset.loadTracks(withMediaType: .video).first {
-      if let transform = try? await track.load(.preferredTransform) {
-        preferredTransform = transform
-      }
-      if let size = try? await track.load(.naturalSize) {
-        naturalSize = size
-      }
-      if detectedRate <= 0 {
-        let nominal = (try? await track.load(.nominalFrameRate)) ?? 0
-        detectedRate = nominal > 1 ? Int32(nominal.rounded()) : 30
-      }
+    guard let track = try? await asset.loadTracks(withMediaType: .video).first else {
+      return nil
+    }
+    if let transform = try? await track.load(.preferredTransform) {
+      preferredTransform = transform
+    }
+    if let size = try? await track.load(.naturalSize) {
+      naturalSize = size
+    }
+    guard naturalSize.width > 1, naturalSize.height > 1 else {
+      return nil
+    }
+    if detectedRate <= 0 {
+      let nominal = (try? await track.load(.nominalFrameRate)) ?? 0
+      detectedRate = nominal > 1 ? Int32(nominal.rounded()) : 30
     }
 
     let orientedRect = CGRect(origin: .zero, size: naturalSize)
@@ -2680,9 +2711,8 @@ final class ExportProgressReporter {
       // The gallery editor owns its own colour chain, so it runs first and then
       // hands over to the film look and the editor's grain/vignette.
       if let edit = edit {
-        let frameIndex = Int(
-          (request.compositionTime.seconds * Double(fps)).rounded()
-        )
+        let compSec = request.compositionTime.seconds
+        let frameIndex = compSec.isFinite ? Int((compSec * Double(fps)).rounded()) : 0
         let alreadyOrientedForEdit =
           abs(sourceExtent.width - baseWidth) < 1.0
           && abs(sourceExtent.height - baseHeight) < 1.0
@@ -2738,16 +2768,14 @@ final class ExportProgressReporter {
         return
       } else if let look = filmLook {
         // The compositor time gives every frame its own grain pattern.
-        let frameIndex = Int(
-          (request.compositionTime.seconds * Double(fps)).rounded()
-        )
+        let compSec = request.compositionTime.seconds
+        let frameIndex = compSec.isFinite ? Int((compSec * Double(fps)).rounded()) : 0
         output = look.apply(to: sourceImg, frameIndex: frameIndex, isVideo: true)
           .cropped(to: sourceExtent)
       } else if let effectLook = effectLook {
         // Effects-only: the tone matrix still owns the colour.
-        let frameIndex = Int(
-          (request.compositionTime.seconds * Double(fps)).rounded()
-        )
+        let compSec = request.compositionTime.seconds
+        let frameIndex = compSec.isFinite ? Int((compSec * Double(fps)).rounded()) : 0
         let graded = AppDelegate.colorMatrixImage(
           matrix,
           to: sourceImg
@@ -2845,50 +2873,68 @@ final class ExportProgressReporter {
     inputPath: String,
     timeout: TimeInterval,
     channel: FlutterMethodChannel?,
-    done: ReplyOnce
+    done: ReplyOnce,
+    returnErrorOnTimeout: Bool = false
   ) {
+    let safeTimeout = timeout.isFinite ? min(max(timeout, 30.0), 2100.0) : 600.0
     DispatchQueue.main.async {
       let reporter = ExportProgressReporter(
         session: session,
         channel: channel
       )
 
-      session.exportAsynchronously {
-        reporter.stop()
-        switch session.status {
-        case .completed:
-          done.send(outputURL.path)
-        case .failed, .cancelled:
-          try? FileManager.default.removeItem(at: outputURL)
-          done.send(
-            FlutterError(
-              code: "export_failed",
-              message: session.error?.localizedDescription
-                ?? "Video export failed.",
-              details: nil
-            )
-          )
-        default:
-          done.send(inputPath)
-        }
-      }
-
-      DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+      let watchdog = DispatchWorkItem {
         switch session.status {
         case .completed:
           reporter.stop()
           done.send(outputURL.path)
         case .exporting, .waiting:
-          // Stuck: cancel and hand back the raw take rather than hang.
           session.cancelExport()
           reporter.stop()
           try? FileManager.default.removeItem(at: outputURL)
-          done.send(inputPath)
+          if returnErrorOnTimeout {
+            done.send(
+              FlutterError(
+                code: "export_timeout",
+                message: "Ekspor video melewati batas waktu.",
+                details: nil
+              )
+            )
+          } else {
+            done.send(inputPath)
+          }
         default:
           reporter.stop()
-          done.send(inputPath)
+          done.send(returnErrorOnTimeout
+            ? FlutterError(code: "export_timeout", message: "Ekspor video berhenti.", details: nil)
+            : inputPath)
         }
       }
+
+      session.exportAsynchronously {
+        DispatchQueue.main.async {
+          watchdog.cancel()
+          reporter.stop()
+          switch session.status {
+          case .completed:
+            done.send(outputURL.path)
+          case .failed, .cancelled:
+            try? FileManager.default.removeItem(at: outputURL)
+            done.send(
+              FlutterError(
+                code: "export_failed",
+                message: session.error?.localizedDescription
+                  ?? "Video export failed.",
+                details: nil
+              )
+            )
+          default:
+            done.send(inputPath)
+          }
+        }
+      }
+
+      DispatchQueue.main.asyncAfter(deadline: .now() + safeTimeout, execute: watchdog)
     }
   }
 
@@ -3271,7 +3317,8 @@ final class ExportProgressReporter {
           look: filmLook ?? effectLook,
           matrix: filmLook == nil ? matrix : nil,
           source: source,
-          sourcePath: path
+          sourcePath: path,
+          isVideo: isVideo
         )
       }
       let data = output.flatMap { PhotoEditor.jpegData(from: $0, quality: 0.9) }
@@ -3341,86 +3388,107 @@ final class ExportProgressReporter {
     let saveToPhotos = (args["saveToPhotos"] as? Bool) ?? false
 
     DispatchQueue.global(qos: .userInitiated).async {
-      var output: CIImage?
-      if let source = PhotoEditor.loadFullImage(path: path) {
-        output = PhotoEditor.render(
-          params,
-          look: filmLook ?? effectLook,
-          matrix: filmLook == nil ? matrix : nil,
-          source: source,
-          sourcePath: path
-        )
-      }
+      var data: Data?
+      autoreleasepool {
+        var output: CIImage?
+        if let source = PhotoEditor.loadFullImage(path: path) {
+          output = PhotoEditor.render(
+            params,
+            look: filmLook ?? effectLook,
+            matrix: filmLook == nil ? matrix : nil,
+            source: source,
+            sourcePath: path
+          )
+        }
 
-      // 1-Tap Social Media Export: exact aspect crop + safe sRGB output so
-      // Instagram / Reels / WhatsApp never wash out Display P3 colors!
-      if var img = output, socialPreset != "none" {
-        let ext = img.extent
-        if socialPreset == "ig_4_5" || socialPreset == "reels_9_16" {
-          let targetRatio: CGFloat = (socialPreset == "ig_4_5") ? (4.0 / 5.0) : (9.0 / 16.0)
-          let curRatio = ext.width / max(ext.height, 1.0)
-          let cropW: CGFloat
-          let cropH: CGFloat
-          if curRatio > targetRatio {
-            cropH = ext.height
-            cropW = floor((ext.height * targetRatio) / 2.0) * 2.0
-          } else {
-            cropW = ext.width
-            cropH = floor((ext.width / targetRatio) / 2.0) * 2.0
+        // 1-Tap Social Media Export: exact aspect crop + true sRGB output so
+        // Instagram / Reels / WhatsApp never wash out Display P3 colors!
+        if var img = output, socialPreset != "none" {
+          let ext = img.extent
+          if socialPreset == "ig_4_5" || socialPreset == "reels_9_16" {
+            let targetRatio: CGFloat = (socialPreset == "ig_4_5") ? (4.0 / 5.0) : (9.0 / 16.0)
+            let curRatio = ext.width / max(ext.height, 1.0)
+            let cropW: CGFloat
+            let cropH: CGFloat
+            if curRatio > targetRatio {
+              cropH = ext.height
+              cropW = floor((ext.height * targetRatio) / 2.0) * 2.0
+            } else {
+              cropW = ext.width
+              cropH = floor((ext.width / targetRatio) / 2.0) * 2.0
+            }
+            let rect = CGRect(
+              x: floor(ext.midX - cropW * 0.5),
+              y: floor(ext.midY - cropH * 0.5),
+              width: max(2.0, cropW),
+              height: max(2.0, cropH)
+            )
+            img = img.cropped(to: rect).transformed(
+              by: CGAffineTransform(translationX: -rect.origin.x, y: -rect.origin.y)
+            )
           }
-          let rect = CGRect(
-            x: ext.midX - cropW * 0.5,
-            y: ext.midY - cropH * 0.5,
-            width: max(2.0, cropW),
-            height: max(2.0, cropH)
-          )
-          img = img.cropped(to: rect).transformed(
-            by: CGAffineTransform(translationX: -rect.origin.x, y: -rect.origin.y)
-          )
+          let maxEdge: CGFloat = (socialPreset == "wa_hd") ? 2048.0 : 2700.0
+          let curMax = max(img.extent.width, img.extent.height)
+          if curMax > maxEdge {
+            let s = maxEdge / curMax
+            img = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
+          }
+          output = img
         }
-        let maxEdge: CGFloat = (socialPreset == "wa_hd") ? 2048.0 : 2700.0
-        let curMax = max(img.extent.width, img.extent.height)
-        if curMax > maxEdge {
-          let s = maxEdge / curMax
-          img = img.transformed(by: CGAffineTransform(scaleX: s, y: s))
-        }
-        output = img
-      }
 
-      var savedHeifToPhotos = false
-      if socialPreset == "none",
-         params.heif10Bit,
-         let outImg = output,
-         let p3 = CGColorSpace(name: CGColorSpace.displayP3),
-         let heifData: Data = try? AppDelegate.p3GradingContext.heif10Representation(
-           of: outImg,
-           colorSpace: p3,
-           options: [
-             CIImageRepresentationOption(
-               rawValue: kCGImageDestinationLossyCompressionQuality as String
-             ): CGFloat(min(max(quality, 0.5), 0.92))
-           ]
-         ) {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("cinelens_10bit", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let heicUrl = dir.appendingPathComponent("CINELENS_EDIT_10BIT_\(Int(Date().timeIntervalSince1970)).heic")
-        try? heifData.write(to: heicUrl, options: Data.WritingOptions.atomic)
-        if saveToPhotos {
-          AppDelegate.saveRawHeifToPhotosIfAuthorized(heifData)
-          savedHeifToPhotos = true
+        var savedHeifToPhotos = false
+        if saveToPhotos,
+           socialPreset == "none",
+           params.heif10Bit,
+           let outImg = output,
+           let p3 = CGColorSpace(name: CGColorSpace.displayP3) {
+          var heifImg = outImg
+          if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+             let rawProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
+            var cleaned: [String: Any] = [kCGImagePropertyOrientation as String: 1]
+            if let exif = rawProps[kCGImagePropertyExifDictionary as String] {
+              cleaned[kCGImagePropertyExifDictionary as String] = exif
+            }
+            if let tiff = rawProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+              var t = tiff
+              t[kCGImagePropertyTIFFOrientation as String] = 1
+              cleaned[kCGImagePropertyTIFFDictionary as String] = t
+            }
+            if let gps = rawProps[kCGImagePropertyGPSDictionary as String] {
+              cleaned[kCGImagePropertyGPSDictionary as String] = gps
+            }
+            heifImg = outImg.settingProperties(cleaned)
+          }
+          if let heifData: Data = try? AppDelegate.p3GradingContext.heif10Representation(
+            of: heifImg,
+            colorSpace: p3,
+            options: [
+              CIImageRepresentationOption(
+                rawValue: kCGImageDestinationLossyCompressionQuality as String
+              ): CGFloat(min(max(quality, 0.5), 0.92))
+            ]
+          ) {
+            AppDelegate.saveRawHeifToPhotosIfAuthorized(heifData)
+            savedHeifToPhotos = true
+          }
         }
+        let outQuality = (socialPreset == "wa_hd") ? min(quality, 0.90) : quality
+        let forceSRGB = (socialPreset != "none")
+        data = output.flatMap {
+          PhotoEditor.jpegData(
+            from: $0,
+            quality: outQuality,
+            forceSRGB: forceSRGB,
+            sourceMetadataPath: path
+          )
+        }
+        if saveToPhotos && socialPreset == "none" && params.heif10Bit && !savedHeifToPhotos,
+           let fallbackJpeg = data {
+          AppDelegate.saveRawHeifToPhotosIfAuthorized(fallbackJpeg)
+        }
+        AppDelegate.p3GradingContext.clearCaches()
+        AppDelegate.gradingContext.clearCaches()
       }
-      let outQuality = (socialPreset == "wa_hd") ? min(quality, 0.90) : quality
-      let data = output.flatMap {
-        PhotoEditor.jpegData(from: $0, quality: outQuality)
-      }
-      if saveToPhotos && socialPreset == "none" && params.heif10Bit && !savedHeifToPhotos,
-         let fallbackJpeg = data {
-        AppDelegate.saveRawHeifToPhotosIfAuthorized(fallbackJpeg)
-      }
-      AppDelegate.p3GradingContext.clearCaches()
-      AppDelegate.gradingContext.clearCaches()
       DispatchQueue.main.async {
         guard let data = data else {
           result(
@@ -3500,7 +3568,8 @@ final class ExportProgressReporter {
       exportSession.videoComposition = composition
       exportSession.shouldOptimizeForNetworkUse = true
 
-      let duration = (try? await asset.load(.duration))?.seconds ?? 0
+      let rawDur = (try? await asset.load(.duration))?.seconds ?? 0
+      let duration = rawDur.isFinite ? max(0.0, rawDur) : 0.0
       // Optional video trim (normalised 0...1 range from Gallery Editor).
       let trimStart = min(max(params.trimStart, 0.0), 0.98)
       let trimEnd = min(max(params.trimEnd, trimStart + 0.02), 1.0)
@@ -3517,7 +3586,7 @@ final class ExportProgressReporter {
         if abs(gain - 1.0) > 0.02 {
           let audioMix = AVMutableAudioMix()
           let inputParams = AVMutableAudioMixInputParameters(track: audioTrack)
-          inputParams.setVolume(Float(gain), at: .zero)
+          inputParams.setVolume(Float(min(max(gain, 0.0), 1.0)), at: .zero)
           audioMix.inputParameters = [inputParams]
           exportSession.audioMix = audioMix
         }
@@ -3530,7 +3599,8 @@ final class ExportProgressReporter {
         inputPath: path,
         timeout: timeout,
         channel: self.nativeChannel,
-        done: done
+        done: done,
+        returnErrorOnTimeout: true
       )
     }
   }
@@ -3717,6 +3787,7 @@ final class ExportProgressReporter {
 
   private func pauseDopTelemetry() {
     dopMotionManager?.stopDeviceMotionUpdates()
+    stopAudioMeter()
     dopTelemetryTimer?.invalidate()
     dopTelemetryTimer = nil
   }
@@ -3776,8 +3847,10 @@ final class ExportProgressReporter {
     }
     if dopAudioEnabled {
       if let levels = nativeEngine?.currentAudioLevels() {
-        payload["audioPeakDb"] = max(-60.0, min(0.0, levels.peak))
-        payload["audioAvgDb"] = max(-60.0, min(0.0, levels.avg))
+        let peak = levels.peak.isFinite ? levels.peak : -60.0
+        let avg = levels.avg.isFinite ? levels.avg : -60.0
+        payload["audioPeakDb"] = max(-60.0, min(0.0, peak))
+        payload["audioAvgDb"] = max(-60.0, min(0.0, avg))
       } else if let rec = dopAudioRecorder {
         rec.updateMeters()
         let peak = Double(rec.peakPower(forChannel: 0))
@@ -3852,7 +3925,8 @@ final class ExportProgressReporter {
           info["fps"] = Int(track.nominalFrameRate.rounded())
           let mbps = Double(track.estimatedDataRate) / 1_000_000.0
           if mbps > 0.05 { info["bitrateMbps"] = (mbps * 10.0).rounded() / 10.0 }
-          if let desc = track.formatDescriptions.first {
+          if let desc = track.formatDescriptions.first,
+             CFGetTypeID(desc as CFTypeRef) == CMFormatDescriptionGetTypeID() {
             let fmt = desc as! CMFormatDescription
             let sub = CMFormatDescriptionGetMediaSubType(fmt)
             let chars: [Character] = [
@@ -3866,8 +3940,12 @@ final class ExportProgressReporter {
         }
       } else if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                 let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
-        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let rawW = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let rawH = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let orient = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let swapped = (orient >= 5 && orient <= 8)
+        let w = swapped ? rawH : rawW
+        let h = swapped ? rawW : rawH
         info["width"] = w
         info["height"] = h
         if w > 0 && h > 0 {
@@ -4057,6 +4135,9 @@ final class ExportProgressReporter {
 
       self.suppressVolumeShutter(for: 1.5)
       let session = AVAudioSession.sharedInstance()
+      if session.category != .playAndRecord {
+        try? session.setCategory(.ambient, options: [.mixWithOthers])
+      }
       try? session.setActive(true)
 
       let nc = NotificationCenter.default
@@ -4087,28 +4168,27 @@ final class ExportProgressReporter {
       }
 
       self.volumeObservation = session.observe(\.outputVolume, options: [.old, .new]) { [weak self] _, change in
-        guard let self = self, !self.suppressingVolumeReset else { return }
-        guard !self.isVolumeShutterSuppressed() else { return }
         guard let oldV = change.oldValue, let newV = change.newValue, abs(newV - oldV) > 0.001 else { return }
-        let now = Date().timeIntervalSince1970
-        guard now - self.lastVolumeShutterTime > 0.55 else { return }
-        self.lastVolumeShutterTime = now
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self, !self.suppressingVolumeReset else { return }
+          guard UIApplication.shared.applicationState == .active else { return }
+          guard !self.isVolumeShutterSuppressed() else { return }
+          let now = Date().timeIntervalSince1970
+          guard now - self.lastVolumeShutterTime > 0.55 else { return }
+          self.lastVolumeShutterTime = now
 
-        // Keep system volume away from 0.0 / 1.0 limits so subsequent presses still emit KVO.
-        if newV <= 0.06 || newV >= 0.94 {
-          if let slider = self.hiddenVolumeView?.subviews.compactMap({ $0 as? UISlider }).first {
-            self.suppressingVolumeReset = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-              slider.value = 0.5
-              DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                self.suppressingVolumeReset = false
+          // Keep system volume away from 0.0 / 1.0 limits so subsequent presses still emit KVO.
+          if newV <= 0.06 || newV >= 0.94 {
+            if let slider = self.hiddenVolumeView?.subviews.compactMap({ $0 as? UISlider }).first {
+              self.suppressingVolumeReset = true
+              DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                slider.value = 0.5
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                  self.suppressingVolumeReset = false
+                }
               }
             }
           }
-        }
-        DispatchQueue.main.async {
-          guard UIApplication.shared.applicationState == .active else { return }
-          guard !self.isVolumeShutterSuppressed() else { return }
           self.nativeChannel?.invokeMethod("hardwareShutterPressed", arguments: nil)
         }
       }
@@ -4135,6 +4215,10 @@ final class ExportProgressReporter {
 
   private func selectAudioInput(portUID: String?) -> Bool {
     let session = AVAudioSession.sharedInstance()
+    suppressVolumeShutter(for: 1.5)
+    if session.category != .playAndRecord {
+      try? session.setCategory(.playAndRecord, mode: .videoRecording, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetooth])
+    }
     guard let uid = portUID, !uid.isEmpty else {
       try? session.setPreferredInput(nil)
       return true
@@ -5129,6 +5213,7 @@ enum FilmEngine {
     let cube = cached ?? makeCube(params: stock, intensity: clamped)
     if cached == nil {
       cacheLock.lock()
+      if cubeCache.count >= 12 { cubeCache.removeAll() }
       cubeCache[key] = cube
       cacheLock.unlock()
     }
@@ -6997,12 +7082,8 @@ enum PhotoEditor {
       output = applyCube(cube, dimension: 17, to: output)
     }
 
-    // 4c. 3-Way Color Grading (Shadows / Midtones / Highlights wheels).
-    if let cube = colorGradingCube(params.colorGrading) {
-      output = applyCube(cube, dimension: 33, to: output)
-    }
-
-    // 5. Panchromatic Black & White OR Vibrance + Saturation.
+    // 5. Panchromatic Black & White OR Vibrance + Saturation (run BEFORE 3-Way Color
+    // Grading so monochrome split-toning in Shadows/Midtones/Highlights is preserved!).
     if params.blackAndWhite {
       output = output.applyingFilter(
         "CIColorMatrix",
@@ -7025,6 +7106,11 @@ enum PhotoEditor {
           parameters: ["inputSaturation": 1.0 + params.saturation]
         )
       }
+    }
+
+    // 5b. 3-Way Color Grading (Shadows / Midtones / Highlights wheels).
+    if let cube = colorGradingCube(params.colorGrading) {
+      output = applyCube(cube, dimension: 33, to: output)
     }
 
     // 6. Clarity and texture: local contrast with opposite signs softening.
@@ -7245,9 +7331,27 @@ enum PhotoEditor {
       ).cropped(to: extent)
     }
 
-    let blurred = sourceForBlur.clampedToExtent()
-      .applyingFilter("CIDiscBlur", parameters: [kCIInputRadiusKey: radius])
-      .cropped(to: extent)
+    // Downscale before 2D O(R²) CIDiscBlur so 48MP photos & 4K video stay <15ms
+    // and never trigger Metal GPU watchdog timeouts!
+    let maxDim = max(w, h)
+    let blurScale: CGFloat = maxDim > 2200 ? 0.25 : (maxDim > 1200 ? 0.5 : 1.0)
+    let blurred: CIImage
+    if blurScale < 0.99 {
+      let scaledSrc = sourceForBlur.transformed(
+        by: CGAffineTransform(scaleX: blurScale, y: blurScale)
+      )
+      let smallExt = scaledSrc.extent
+      let scaledRadius = max(1.0, radius * blurScale)
+      blurred = scaledSrc.clampedToExtent()
+        .applyingFilter("CIDiscBlur", parameters: [kCIInputRadiusKey: scaledRadius])
+        .cropped(to: smallExt)
+        .transformed(by: CGAffineTransform(scaleX: 1.0 / blurScale, y: 1.0 / blurScale))
+        .cropped(to: extent)
+    } else {
+      blurred = sourceForBlur.clampedToExtent()
+        .applyingFilter("CIDiscBlur", parameters: [kCIInputRadiusKey: radius])
+        .cropped(to: extent)
+    }
 
     let cx = extent.minX + CGFloat(params.blurCenterX) * w
     let cy = extent.minY + CGFloat(1.0 - params.blurCenterY) * h
@@ -7403,7 +7507,8 @@ enum PhotoEditor {
     matrix: [Double]?,
     source: CIImage,
     sourcePath: String? = nil,
-    frameIndex: Int = 0
+    frameIndex: Int = 0,
+    isVideo: Bool = false
   ) -> CIImage {
     var output = applyGeometryAndOptics(params, to: source)
     let workingExtent = output.extent
@@ -7411,13 +7516,13 @@ enum PhotoEditor {
     output = applyMasks(params, to: output)
 
     if let look = look, look.usesCube {
-      output = look.apply(to: output, frameIndex: frameIndex)
+      output = look.apply(to: output, frameIndex: frameIndex, isVideo: isVideo)
     } else {
       if let matrix = matrix, matrix.count == 20 {
         output = AppDelegate.colorMatrixImage(matrix, to: output)
       }
       if let look = look {
-        output = look.apply(to: output, frameIndex: frameIndex)
+        output = look.apply(to: output, frameIndex: frameIndex, isVideo: isVideo)
       }
     }
 
@@ -7425,7 +7530,21 @@ enum PhotoEditor {
     output = applyFinish(params, to: output, frameIndex: frameIndex)
     var cropped = output.cropped(to: workingExtent)
     if params.frameStyle != "none" || params.frameDateStamp {
-      cropped = applyFrameBorder(params, to: cropped, sourcePath: sourcePath)
+      if isVideo {
+        let resTag = max(cropped.extent.width, cropped.extent.height) >= 3000 ? "4K" : "1080p"
+        cropped = applyVideoWatermarkFrame(
+          style: params.frameStyle,
+          theme: params.frameTheme,
+          customText: params.frameCustomText,
+          dateStamp: params.frameDateStamp,
+          showExif: params.frameExifCaption,
+          specLine1: "\(resTag) · VIDEO",
+          specLine2: "CINELENS PRO",
+          to: cropped
+        )
+      } else {
+        cropped = applyFrameBorder(params, to: cropped, sourcePath: sourcePath)
+      }
     }
     return cropped
   }
@@ -8599,24 +8718,28 @@ enum PhotoEditor {
     colorOnly.colorNoiseReduction = 0
     ci = applyColor(colorOnly, to: ci)
 
-    if let look = look {
-      if look.usesCube, let cube = CIFilter(name: "CIColorCubeWithColorSpace") {
-        cube.setValue(ci, forKey: kCIInputImageKey)
-        cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
-        cube.setValue(look.cubeData, forKey: "inputCubeData")
-        cube.setValue(srgb, forKey: "inputColorSpace")
-        if let out = cube.outputImage {
-          ci = out.cropped(to: latticeExtent)
-        }
+    if let look = look, look.usesCube,
+       let cube = CIFilter(name: "CIColorCubeWithColorSpace") {
+      cube.setValue(ci, forKey: kCIInputImageKey)
+      cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
+      cube.setValue(look.cubeData, forKey: "inputCubeData")
+      cube.setValue(srgb, forKey: "inputColorSpace")
+      if let out = cube.outputImage {
+        let mixed = look.cubeMix < 0.999
+          ? FilmLook.scaled(out, by: look.cubeMix).composited(over: ci)
+          : out
+        ci = mixed.cropped(to: latticeExtent)
       }
+    } else if let matrix = matrix, matrix.count == 20 {
+      ci = AppDelegate.colorMatrixImage(matrix, to: ci)
+    }
+    if let look = look {
       if look.shadowDepth > 0.005 {
         ci = FilmEngine.applyShadowDepth(to: ci, strength: look.shadowDepth).cropped(to: latticeExtent)
       }
       if look.filmicRollOff > 0.005 {
         ci = FilmEngine.applyFilmicRollOff(to: ci, strength: look.filmicRollOff).cropped(to: latticeExtent)
       }
-    } else if let matrix = matrix, matrix.count == 20 {
-      ci = AppDelegate.colorMatrixImage(matrix, to: ci)
     }
 
     var outFloats = [Float](repeating: 0, count: width * height * 4)
@@ -9203,7 +9326,10 @@ enum PhotoEditor {
       let rawSlope = r.std[c] / s.std[c]
       let slope = min(max(1.0 + (rawSlope - 1.0) * 0.78, 0.65), 1.48)
       let offset = min(max((r.mean[c] - s.mean[c] * slope) * 0.78, -0.22), 0.22)
-      let midRatio = log(max(r.mean[c], 0.08)) / log(max(s.mean[c], 0.08))
+      let rMean = min(max(r.mean[c], 0.08), 0.95)
+      let sMean = min(max(s.mean[c], 0.08), 0.95)
+      let rawMidRatio = log(rMean) / log(sMean)
+      let midRatio = rawMidRatio.isFinite ? rawMidRatio : 1.0
       let power = min(max(1.0 + (midRatio - 1.0) * 0.35, 0.78), 1.28)
       slopes.append((slope * 100.0).rounded() / 100.0)
       offsets.append((offset * 100.0).rounded() / 100.0)
@@ -9248,9 +9374,10 @@ enum PhotoEditor {
       let len = CMBlockBufferGetDataLength(block)
       if len < 2 { continue }
       let count = len / 2
+      guard count > 0 else { continue }
       var ints = [Int16](repeating: 0, count: count)
       let status = ints.withUnsafeMutableBytes { ptr in
-        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: len, destination: ptr.baseAddress!)
+        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * 2, destination: ptr.baseAddress!)
       }
       guard status == noErr else { continue }
       for s in ints {
@@ -9371,6 +9498,7 @@ enum PhotoEditor {
       value = 0.5 + (value - 0.5) * contrast
     }
     value -= params.dehaze * 0.02
+    value = min(max(value, 0), 1)
 
     let highlightWeight = smoothstep(0.45, 1.0, value) * (1.0 - value) * 0.9
     let shadowWeight = (1.0 - smoothstep(0.0, 0.55, value)) * value * 0.9
@@ -9455,13 +9583,14 @@ enum PhotoEditor {
             luminanceShift += weight * params.hsl[index][2]
           }
 
-          if weightSum > 0.0001 {
+          if weightSum > 0.0001 && saturation > 0.001 {
             hueShift /= weightSum
             saturationShift /= weightSum
             luminanceShift /= weightSum
+            let chromaGate = smoothstep(0.0, 0.12, saturation)
 
             if abs(hueShift) > 0.001 {
-              hue += hueShift * 32.0
+              hue += hueShift * 32.0 * chromaGate
               hue = hue.truncatingRemainder(dividingBy: 360.0)
               if hue < 0 { hue += 360.0 }
             }
@@ -9471,7 +9600,7 @@ enum PhotoEditor {
             if abs(luminanceShift) > 0.001 {
               let midtone = 1.0 - abs(2.0 * lightness - 1.0)
               lightness = min(
-                max(lightness + luminanceShift * 0.18 * midtone, 0),
+                max(lightness + luminanceShift * 0.18 * midtone * chromaGate, 0),
                 1
               )
             }
@@ -9644,16 +9773,24 @@ enum PhotoEditor {
     )
   }
 
-  static func jpegData(from image: CIImage, quality: Double) -> Data? {
+  static func jpegData(
+    from image: CIImage,
+    quality: Double,
+    forceSRGB: Bool = false,
+    sourceMetadataPath: String? = nil
+  ) -> Data? {
     let extent = image.extent
-    guard extent.width > 1, extent.height > 1,
-          let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
-            ?? CGColorSpace(name: CGColorSpace.sRGB),
-          let cgImage = AppDelegate.p3GradingContext.createCGImage(
+    guard extent.width > 1, extent.height > 1 else { return nil }
+    let colorSpace = forceSRGB
+      ? CGColorSpace(name: CGColorSpace.sRGB)
+      : (CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB))
+    let ctx = forceSRGB ? AppDelegate.gradingContext : AppDelegate.p3GradingContext
+    guard let cs = colorSpace,
+          let cgImage = ctx.createCGImage(
             image,
             from: extent,
             format: .RGBA8,
-            colorSpace: colorSpace
+            colorSpace: cs
           ) else {
       return nil
     }
@@ -9667,12 +9804,26 @@ enum PhotoEditor {
     ) else {
       return nil
     }
-    CGImageDestinationAddImage(
-      destination,
-      cgImage,
-      [kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.4), 1.0)]
-        as CFDictionary
-    )
+    var props: [CFString: Any] = [
+      kCGImageDestinationLossyCompressionQuality: min(max(quality, 0.4), 1.0),
+      kCGImagePropertyOrientation: 1,
+    ]
+    if let metaPath = sourceMetadataPath,
+       let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: metaPath) as CFURL, nil),
+       let srcProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+      if let exif = srcProps[kCGImagePropertyExifDictionary] {
+        props[kCGImagePropertyExifDictionary] = exif
+      }
+      if let tiff = srcProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+        var cleanedTiff = tiff
+        cleanedTiff[kCGImagePropertyTIFFOrientation] = 1
+        props[kCGImagePropertyTIFFDictionary] = cleanedTiff
+      }
+      if let gps = srcProps[kCGImagePropertyGPSDictionary] {
+        props[kCGImagePropertyGPSDictionary] = gps
+      }
+    }
+    CGImageDestinationAddImage(destination, cgImage, props as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { return nil }
     return data as Data
   }
@@ -9735,6 +9886,7 @@ final class MediaImporter: NSObject, PHPickerViewControllerDelegate {
     var outputs = Array<[String: Any]?>(repeating: nil, count: results.count)
     let group = DispatchGroup()
     let lock = NSLock()
+    let imageSemaphore = DispatchSemaphore(value: 2)
 
     for (index, item) in results.enumerated() {
       group.enter()
@@ -9764,12 +9916,17 @@ final class MediaImporter: NSObject, PHPickerViewControllerDelegate {
         provider.loadFileRepresentation(
           forTypeIdentifier: UTType.image.identifier
         ) { url, _ in
-          defer { group.leave() }
+          imageSemaphore.wait()
+          defer {
+            imageSemaphore.signal()
+            group.leave()
+          }
           guard let url = url else { return }
           let target = directory.appendingPathComponent(
             "import_\(identifier)_\(index).jpg"
           )
-          if MediaImporter.writeJPEG(from: url, to: target) {
+          let ok = autoreleasepool { MediaImporter.writeJPEG(from: url, to: target) }
+          if ok {
             lock.lock()
             outputs[index] = ["path": target.path, "type": "photo"]
             lock.unlock()
@@ -9841,6 +9998,15 @@ final class MediaImporter: NSObject, PHPickerViewControllerDelegate {
     if let orientation = properties?[kCGImagePropertyOrientation] as? NSNumber {
       destinationOptions[kCGImagePropertyOrientation] = orientation
     }
+    if let exif = properties?[kCGImagePropertyExifDictionary] {
+      destinationOptions[kCGImagePropertyExifDictionary] = exif
+    }
+    if let tiff = properties?[kCGImagePropertyTIFFDictionary] {
+      destinationOptions[kCGImagePropertyTIFFDictionary] = tiff
+    }
+    if let gps = properties?[kCGImagePropertyGPSDictionary] {
+      destinationOptions[kCGImagePropertyGPSDictionary] = gps
+    }
     CGImageDestinationAddImage(
       destination,
       image,
@@ -9882,6 +10048,16 @@ final class ProcessZeroPhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
       return
     }
     deliver(photo.fileDataRepresentation())
+  }
+
+  func photoOutput(
+    _ output: AVCapturePhotoOutput,
+    didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+    error: Error?
+  ) {
+    if error != nil {
+      deliver(nil)
+    }
   }
 }
 
@@ -9935,6 +10111,29 @@ final class ProcessZeroBurstDelegate: NSObject, AVCapturePhotoCaptureDelegate {
       return
     }
     lock.unlock()
+  }
+
+  func photoOutput(
+    _ output: AVCapturePhotoOutput,
+    didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+    error: Error?
+  ) {
+    if error != nil {
+      lock.lock()
+      if finished {
+        lock.unlock()
+        return
+      }
+      receivedCount += 1
+      if receivedCount >= expectedCount {
+        finished = true
+        let captured = frames
+        lock.unlock()
+        completion(captured)
+        return
+      }
+      lock.unlock()
+    }
   }
 }
 
@@ -10967,6 +11166,8 @@ final class NativeCinemaCameraEngine: NSObject,
   private var needsPauseOffsetUpdate = false
   private var pausedAccumulatedOffset: CMTime = .zero
   private var lastWrittenVideoPTS: CMTime?
+  private var lastWrittenAudioEndPTS: CMTime?
+  private var anamorphicDesqueeze: Double = 1.0
   private var timelapseInterval: Double = 0.0
   private var lastTimelapseWallTime: CFTimeInterval = 0.0
   private var timelapseFrameIndex: Int64 = 0
@@ -10986,14 +11187,19 @@ final class NativeCinemaCameraEngine: NSObject,
   private static var falseColorCubeCache: Data?
 
   /// Dedicated ultra-fast 8-bit Metal CIContext for 60fps live viewfinder
-  /// (NO 64-bit RGBAh, NO Lanczos highQualityDownsample, NO intermediate cache).
+  /// (gamma sRGB working space so CIColorMatrix, Zebra, and Peaking match recorded output!).
   private static let previewContext: CIContext = {
-    let opts: [CIContextOption: Any] = [
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+    var opts: [CIContextOption: Any] = [
       .useSoftwareRenderer: false,
       .workingFormat: CIFormat.BGRA8,
       .highQualityDownsample: false,
       .cacheIntermediates: false,
     ]
+    if let cs = srgb {
+      opts[.workingColorSpace] = cs
+      opts[.outputColorSpace] = cs
+    }
     if let dev = MTLCreateSystemDefaultDevice() {
       return CIContext(mtlDevice: dev, options: opts)
     }
@@ -11201,11 +11407,31 @@ final class NativeCinemaCameraEngine: NSObject,
         }
         return
       }
-      // Request mic permission best-effort so audio works seamlessly.
+      // Request mic permission best-effort so audio attaches automatically once granted.
       if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-        AVCaptureDevice.requestAccess(for: .audio) { _ in }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] audioGranted in
+          guard audioGranted, let self = self else { return }
+          self.sessionQueue.async {
+            guard self.currentMode == "video24fps", self.audioInput == nil else { return }
+            self.session.beginConfiguration()
+            if let mic = AVCaptureDevice.default(for: .audio),
+               let aIn = try? AVCaptureDeviceInput(device: mic),
+               self.session.canAddInput(aIn) {
+              self.session.addInput(aIn)
+              self.audioInput = aIn
+            }
+            if !self.session.outputs.contains(self.audioOutput),
+               self.session.canAddOutput(self.audioOutput) {
+              self.session.addOutput(self.audioOutput)
+              self.audioOutput.setSampleBufferDelegate(self, queue: self.audioQueue)
+            }
+            self.session.commitConfiguration()
+          }
+        }
       }
-      self.configure(args: args, result: result)
+      DispatchQueue.main.async {
+        self.configure(args: args, result: result)
+      }
     }
   }
 
@@ -11240,22 +11466,46 @@ final class NativeCinemaCameraEngine: NSObject,
     let nc = NotificationCenter.default
     for obs in sessionObservers { nc.removeObserver(obs) }
     sessionObservers.removeAll()
-    sessionQueue.async { [weak self] in
-      guard let self = self else { return }
-      self.cancelAntiFlickerTimer()
-      if self.session.isRunning { self.session.stopRunning() }
-      self.depthOutput.setDelegate(nil, callbackQueue: nil)
-      self.videoOutput.setSampleBufferDelegate(nil, queue: nil)
-      self.stateLock.lock()
-      self.latestPixelBuffer = nil
-      self.latestDisparityBuffer = nil
-      self.latestVisionMatte = nil
-      self.previewPool = nil
-      self.stateLock.unlock()
+    DispatchQueue.main.async {
+      UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
-    if textureId >= 0 {
-      registry?.unregisterTexture(textureId)
-      textureId = -1
+    stateLock.lock()
+    let oldTid = textureId
+    textureId = -1
+    isRecording = false
+    let activeWriter = recordWriter
+    let activeUrl = recordURL
+    recordWriter = nil
+    recordVideoInput = nil
+    recordAdaptor = nil
+    recordAudioInput = nil
+    latestPixelBuffer = nil
+    latestDisparityBuffer = nil
+    latestVisionMatte = nil
+    previewPool = nil
+    stateLock.unlock()
+
+    if oldTid >= 0 {
+      registry?.unregisterTexture(oldTid)
+    }
+
+    // Capture hardware handles strongly so teardown completes even if AppDelegate nils `nativeEngine`.
+    let capSession = session
+    let capVideoOut = videoOutput
+    let capAudioOut = audioOutput
+    let capDepthOut = depthOutput
+    let capTimer = antiFlickerTimer
+    antiFlickerTimer = nil
+    sessionQueue.async {
+      capTimer?.cancel()
+      capDepthOut.setDelegate(nil, callbackQueue: nil)
+      capVideoOut.setSampleBufferDelegate(nil, queue: nil)
+      capAudioOut.setSampleBufferDelegate(nil, queue: nil)
+      if capSession.isRunning { capSession.stopRunning() }
+      if let w = activeWriter, w.status == .writing {
+        w.cancelWriting()
+        if let u = activeUrl { try? FileManager.default.removeItem(at: u) }
+      }
     }
   }
 
@@ -11378,24 +11628,7 @@ final class NativeCinemaCameraEngine: NSObject,
 
       let isVideo = (mode == "video24fps")
 
-      // 1. Choose clean session preset (4K/1080p for Video, full-sensor .photo for Photo)
-      let preset: AVCaptureSession.Preset
-      if isVideo {
-        if resolution == "fullHD" {
-          preset = .hd1920x1080
-        } else if self.session.canSetSessionPreset(.hd4K3840x2160) {
-          preset = .hd4K3840x2160
-        } else {
-          preset = .hd1920x1080
-        }
-      } else {
-        preset = .photo
-      }
-      if self.session.canSetSessionPreset(preset) {
-        self.session.sessionPreset = preset
-      }
-
-      // 2. Attach / replace Video input
+      // 1. Attach / replace Video input FIRST so sessionPreset & activeFormat evaluate against targetDevice!
       if self.videoInput?.device.uniqueID != targetDevice.uniqueID {
         if let existing = self.videoInput {
           self.session.removeInput(existing)
@@ -11409,9 +11642,46 @@ final class NativeCinemaCameraEngine: NSObject,
       }
       self.activeDevice = targetDevice
 
-      // 3. Attach Audio input + output LAZILY only when entering Video mode!
-      // Avoiding CoreAudio / mic hardware spin-up on Photo cold launch cuts startup lag by ~500ms,
-      // while keeping Video + Audio inside ONE single AVCaptureSession once attached!
+      // 2. Choose clean session preset (4K/1080p for Video, .inputPriority for 60fps, full-sensor .photo for Photo)
+      var customVideoFormat: AVCaptureDevice.Format? = nil
+      if isVideo && fps > 30 {
+        let wantW: Int32 = (resolution == "fullHD") ? 1920 : 3840
+        let wantH: Int32 = (resolution == "fullHD") ? 1080 : 2160
+        customVideoFormat = targetDevice.formats.first(where: { fmt in
+          let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+          let matchesSize = (d.width == wantW && d.height == wantH)
+          let supportsFps = fmt.videoSupportedFrameRateRanges.contains { Double(fps) >= $0.minFrameRate && Double(fps) <= $0.maxFrameRate }
+          return matchesSize && supportsFps
+        }) ?? targetDevice.formats.first(where: { fmt in
+          let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+          let matchesSize = (d.width == 1920 && d.height == 1080)
+          let supportsFps = fmt.videoSupportedFrameRateRanges.contains { Double(fps) >= $0.minFrameRate && Double(fps) <= $0.maxFrameRate }
+          return matchesSize && supportsFps
+        })
+      }
+      if customVideoFormat != nil {
+        if self.session.canSetSessionPreset(.inputPriority) {
+          self.session.sessionPreset = .inputPriority
+        }
+      } else {
+        let preset: AVCaptureSession.Preset
+        if isVideo {
+          if resolution == "fullHD" {
+            preset = .hd1920x1080
+          } else if self.session.canSetSessionPreset(.hd4K3840x2160) {
+            preset = .hd4K3840x2160
+          } else {
+            preset = .hd1920x1080
+          }
+        } else {
+          preset = .photo
+        }
+        if self.session.canSetSessionPreset(preset) {
+          self.session.sessionPreset = preset
+        }
+      }
+
+      // 3. Attach Audio input + output ONLY in Video mode; detach in Photo mode (clears iOS orange mic indicator!)
       if isVideo {
         self.ensurePlayAndRecordAudioSession()
         if self.audioInput == nil,
@@ -11425,6 +11695,15 @@ final class NativeCinemaCameraEngine: NSObject,
            self.session.canAddOutput(self.audioOutput) {
           self.session.addOutput(self.audioOutput)
           self.audioOutput.setSampleBufferDelegate(self, queue: self.audioQueue)
+        }
+      } else {
+        self.audioOutput.setSampleBufferDelegate(nil, queue: nil)
+        if self.session.outputs.contains(self.audioOutput) {
+          self.session.removeOutput(self.audioOutput)
+        }
+        if let existingAudio = self.audioInput {
+          self.session.removeInput(existingAudio)
+          self.audioInput = nil
         }
       }
 
@@ -11446,30 +11725,20 @@ final class NativeCinemaCameraEngine: NSObject,
         }
       }
 
-      // 5. Attach Photo output & configure safe 48MP HEVC dimensions
+      // 5. Attach Photo output
       if !self.session.outputs.contains(self.photoOutput) {
         if self.session.canAddOutput(self.photoOutput) {
           self.session.addOutput(self.photoOutput)
         }
       }
-      self.photoOutput.isHighResolutionCaptureEnabled = true
+      if #unavailable(iOS 16.0) {
+        self.photoOutput.isHighResolutionCaptureEnabled = true
+      }
       if self.photoOutput.isPortraitEffectsMatteDeliveryEnabled {
         self.photoOutput.isPortraitEffectsMatteDeliveryEnabled = false
       }
       if self.photoOutput.isDepthDataDeliveryEnabled {
         self.photoOutput.isDepthDataDeliveryEnabled = false
-      }
-
-      // Safe 48MP maxPhotoDimensions (HEVC 48MP without 1.9GB ProRAW ring-buffer!)
-      if #available(iOS 16.0, *) {
-        let dims = targetDevice.activeFormat.supportedMaxPhotoDimensions
-        if !isVideo, hiRes48MP,
-           let max48 = dims.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }),
-           Int(max48.width) * Int(max48.height) >= 40_000_000 {
-          self.photoOutput.maxPhotoDimensions = max48
-        } else if let std12 = dims.first(where: { Int($0.width) * Int($0.height) <= 16_000_000 }) ?? dims.first {
-          self.photoOutput.maxPhotoDimensions = std12
-        }
       }
 
       // 6. Keep depthOutput permanently detached — pure PHOTO + VIDEO pipeline!
@@ -11481,11 +11750,15 @@ final class NativeCinemaCameraEngine: NSObject,
 
       self.session.commitConfiguration()
 
-      // 7. Lock video frame rate, disable SDR->HLG HDR unconditionally, engage smooth AF & ZERO-DELAY stabilization
+      // 7. Apply custom 60fps format (if selected), lock video frame rate, disable SDR->HLG HDR,
+      //    engage smooth AF, and configure iOS 16+ maxPhotoDimensions from the freshly committed format!
       var stabActive = false
       var stabMode = 0
       do {
         try targetDevice.lockForConfiguration()
+        if let customFmt = customVideoFormat {
+          targetDevice.activeFormat = customFmt
+        }
         if targetDevice.activeFormat.isVideoHDRSupported {
           if targetDevice.automaticallyAdjustsVideoHDREnabled {
             targetDevice.automaticallyAdjustsVideoHDREnabled = false
@@ -11527,6 +11800,20 @@ final class NativeCinemaCameraEngine: NSObject,
         targetDevice.unlockForConfiguration()
       } catch {}
 
+      // Configure iOS 16+ maxPhotoDimensions AFTER commitConfiguration() so activeFormat is up to date!
+      if #available(iOS 16.0, *) {
+        let dims = targetDevice.activeFormat.supportedMaxPhotoDimensions
+        self.session.beginConfiguration()
+        if !isVideo, hiRes48MP,
+           let max48 = dims.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }),
+           Int(max48.width) * Int(max48.height) >= 40_000_000 {
+          self.photoOutput.maxPhotoDimensions = max48
+        } else if let std12 = dims.first(where: { Int($0.width) * Int($0.height) <= 16_000_000 }) ?? dims.first {
+          self.photoOutput.maxPhotoDimensions = std12
+        }
+        self.session.commitConfiguration()
+      }
+
       if let vConn = self.videoOutput.connection(with: .video),
          vConn.isVideoStabilizationSupported {
         if isVideo {
@@ -11552,12 +11839,13 @@ final class NativeCinemaCameraEngine: NSObject,
         self.session.startRunning()
       }
 
-      // Record dimensions (portrait reference)
+      // Record dimensions matching active orientation (landscape vs portrait!)
       let dims = CMVideoFormatDescriptionGetDimensions(targetDevice.activeFormat.formatDescription)
-      let pw = Double(min(dims.width, dims.height))
-      let ph = Double(max(dims.width, dims.height))
-      self.previewWidth = pw > 10 ? pw : 1080
-      self.previewHeight = ph > 10 ? ph : 1920
+      let isLand = (self.activeVideoOrientation == .landscapeLeft || self.activeVideoOrientation == .landscapeRight)
+      let pw = Double(isLand ? max(dims.width, dims.height) : min(dims.width, dims.height))
+      let ph = Double(isLand ? min(dims.width, dims.height) : max(dims.width, dims.height))
+      self.previewWidth = pw > 10 ? pw : (isLand ? 1920 : 1080)
+      self.previewHeight = ph > 10 ? ph : (isLand ? 1080 : 1920)
       self.currentMode = mode
       self.currentResolution = resolution
       self.currentFps = fps
@@ -11731,14 +12019,15 @@ final class NativeCinemaCameraEngine: NSObject,
   }
 
   private func validAntiFlickerSteps(for device: AVCaptureDevice, mode: String) -> [Double] {
+    // Include fast daylight harmonics (up to 1/12800s / 1/15360s) so bright outdoor sun never blows out!
     let baseSteps: [Double] = (mode == "60hz")
-      ? [1.0 / 60.0, 1.0 / 120.0, 1.0 / 240.0, 1.0 / 480.0, 1.0 / 960.0, 1.0 / 1920.0]
-      : [1.0 / 50.0, 1.0 / 100.0, 1.0 / 200.0, 1.0 / 400.0, 1.0 / 800.0, 1.0 / 1600.0]
+      ? [1.0 / 60.0, 1.0 / 120.0, 1.0 / 240.0, 1.0 / 480.0, 1.0 / 960.0, 1.0 / 1920.0, 1.0 / 3840.0, 1.0 / 7680.0, 1.0 / 15360.0]
+      : [1.0 / 50.0, 1.0 / 100.0, 1.0 / 200.0, 1.0 / 400.0, 1.0 / 800.0, 1.0 / 1600.0, 1.0 / 3200.0, 1.0 / 6400.0, 1.0 / 12800.0]
     let fmt = device.activeFormat
     let minSec = CMTimeGetSeconds(fmt.minExposureDuration)
     let fpsLimit = 1.0 / Double(max(currentFps, 24))
     let maxSec = min(CMTimeGetSeconds(fmt.maxExposureDuration), fpsLimit)
-    let filtered = baseSteps.filter { $0 >= minSec - 0.00001 && $0 <= maxSec + 0.0002 }
+    let filtered = baseSteps.filter { $0 >= minSec - 0.000001 && $0 <= maxSec + 0.00005 }
     if !filtered.isEmpty { return filtered }
     return [min(max(1.0 / 100.0, minSec), maxSec)]
   }
@@ -11816,16 +12105,20 @@ final class NativeCinemaCameraEngine: NSObject,
     let fmt = device.activeFormat
     let minISO = Double(fmt.minISO)
     let maxISO = Double(fmt.maxISO)
-    let minSec = CMTimeGetSeconds(fmt.minExposureDuration)
-    let maxSec = CMTimeGetSeconds(fmt.maxExposureDuration)
+    let minDur = fmt.minExposureDuration
+    let fpsDur = CMTime(value: 1, timescale: CMTimeScale(max(currentFps, 24)))
+    let maxDur = CMTimeMinimum(fmt.maxExposureDuration, fpsDur)
     let curISO = Double(device.iso)
     let curDur = CMTimeGetSeconds(device.exposureDuration)
     guard curISO.isFinite, curISO > 0, curDur.isFinite, curDur > 0 else { return }
 
+    // Smooth, strictly-monotonic highlight headroom ramp: -0.25 EV at EV 0.0, tapering
+    // linearly to 0.0 at ±0.5 EV so nudging EV to -0.1 always gets darker (never brighter!).
+    let autoHeadroom: Double = 0.25 * max(0.0, 1.0 - abs(userBias) / 0.5)
+
     // 1. Seamless zero-flash handoff on first tick after entering Video / switching lens
     if !antiFlickerInitialized || device.exposureMode != .custom {
-      // Apply soft -0.30 EV video highlight protection headroom when user hasn't set custom EV
-      let initGain = abs(userBias) < 0.05 ? pow(2.0, -0.30) : 1.0
+      let initGain = pow(2.0, -autoHeadroom)
       let evProduct = curDur * curISO * initGain
       var chosenIdx = 0
       for i in 0..<steps.count {
@@ -11834,12 +12127,14 @@ final class NativeCinemaCameraEngine: NSObject,
           break
         }
       }
-      let targetDur = min(max(steps[chosenIdx], minSec), maxSec)
-      let targetISO = min(max(evProduct / targetDur, minISO), maxISO)
+      let reqDur = CMTime(seconds: steps[chosenIdx], preferredTimescale: 1_000_000_000)
+      let targetDur = CMTimeMaximum(minDur, CMTimeMinimum(maxDur, reqDur))
+      let targetSec = max(CMTimeGetSeconds(targetDur), 0.00001)
+      let targetISO = min(max(evProduct / targetSec, minISO), maxISO)
       do {
         try device.lockForConfiguration()
         device.setExposureModeCustom(
-          duration: CMTime(seconds: targetDur, preferredTimescale: 1_000_000),
+          duration: targetDur,
           iso: Float(targetISO),
           completionHandler: nil
         )
@@ -11852,7 +12147,6 @@ final class NativeCinemaCameraEngine: NSObject,
 
     // 2. Smooth damped Auto-ISO tracking via live iOS metering `exposureTargetOffset`
     let idx = min(max(antiFlickerStepIndex, 0), steps.count - 1)
-    let autoHeadroom: Double = abs(userBias) < 0.05 ? 0.30 : 0.0
     let errEV = Double(device.exposureTargetOffset) + autoHeadroom
     guard errEV.isFinite else { return }
 
@@ -11879,7 +12173,8 @@ final class NativeCinemaCameraEngine: NSObject,
       }
     }
 
-    let clampedDur = min(max(steps[nextIdx], minSec), maxSec)
+    let reqDur = CMTime(seconds: steps[nextIdx], preferredTimescale: 1_000_000_000)
+    let clampedDur = CMTimeMaximum(minDur, CMTimeMinimum(maxDur, reqDur))
     let clampedISO = min(max(nextISO, minISO), maxISO)
     if nextIdx == idx && abs(clampedISO - curISO) < max(0.8, curISO * 0.008) {
       return
@@ -11888,7 +12183,7 @@ final class NativeCinemaCameraEngine: NSObject,
     do {
       try device.lockForConfiguration()
       device.setExposureModeCustom(
-        duration: CMTime(seconds: clampedDur, preferredTimescale: 1_000_000),
+        duration: clampedDur,
         iso: Float(clampedISO),
         completionHandler: nil
       )
@@ -12180,6 +12475,7 @@ final class NativeCinemaCameraEngine: NSObject,
     if let v = args["splitCompare"] as? Bool { splitCompareEnabled = v }
     if let v = args["frameAspectRatio"] as? NSNumber { frameAspectRatio = v.doubleValue }
     if let v = args["anamorphicCrop"] as? Bool { trueCrop = v }
+    if let v = args["desqueeze"] as? NSNumber { anamorphicDesqueeze = max(1.0, min(v.doubleValue, 2.0)) }
     if let v = args["watermarkStyle"] as? String { watermarkStyle = v }
     if let v = args["watermarkTheme"] as? String { watermarkTheme = v }
     if let v = args["watermarkText"] as? String { watermarkText = v }
@@ -12201,13 +12497,16 @@ final class NativeCinemaCameraEngine: NSObject,
     // swipes NEVER stall the UI thread!
     lutQueue.async { [weak self] in
       guard let self = self else { return }
-      let look = imported.flatMap {
+      var look = imported.flatMap {
         FilmEngine.importedLook($0, effects: effects)
       } ?? FilmEngine.look(
         toneId: toneId,
         intensity: intensity,
         effects: effects
       )
+      if look == nil, let fx = effects, !fx.isNeutral {
+        look = FilmEngine.effectsLook(fx)
+      }
       self.stateLock.lock()
       if self.gradingGeneration == gen {
         self.activeLook = look
@@ -12250,11 +12549,16 @@ final class NativeCinemaCameraEngine: NSObject,
         return
       }
 
-      if let pConn = self.photoOutput.connection(with: .video) {
-        if pConn.isVideoOrientationSupported { pConn.videoOrientation = captureOrientation }
-        if pConn.isVideoMirroringSupported {
-          pConn.isVideoMirrored = (self.currentPosition == .front)
-        }
+      guard self.session.isRunning,
+            let pConn = self.photoOutput.connection(with: .video),
+            pConn.isActive, pConn.isEnabled else {
+        done.send(FlutterError(code: "not_running", message: "Kamera sedang tidak aktif.", details: nil))
+        return
+      }
+      if pConn.isVideoOrientationSupported { pConn.videoOrientation = captureOrientation }
+      if pConn.isVideoMirroringSupported {
+        pConn.automaticallyAdjustsVideoMirroring = false
+        pConn.isVideoMirrored = (self.currentPosition == .front)
       }
 
       let bayerRawFmt = (processZero && !hiRes48MP)
@@ -12296,8 +12600,9 @@ final class NativeCinemaCameraEngine: NSObject,
                 let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 let dir = docs.appendingPathComponent("cinelens_raw", isDirectory: true)
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dngUid = UUID().uuidString.prefix(6).lowercased()
                 try? primary.write(
-                  to: dir.appendingPathComponent("CINELENS_STACK_\(Int(Date().timeIntervalSince1970)).dng"),
+                  to: dir.appendingPathComponent("CINELENS_STACK_\(Int(Date().timeIntervalSince1970))_\(dngUid).dng"),
                   options: .atomic
                 )
               }
@@ -12377,7 +12682,11 @@ final class NativeCinemaCameraEngine: NSObject,
         settings.photoQualityPrioritization = .speed
         isRawShot = true
       } else {
-        settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        if self.photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+          settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        } else {
+          settings = AVCapturePhotoSettings()
+        }
         if #available(iOS 16.0, *) {
           settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
         }
@@ -12401,8 +12710,9 @@ final class NativeCinemaCameraEngine: NSObject,
               let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
               let dir = docs.appendingPathComponent("cinelens_raw", isDirectory: true)
               try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+              let dngUid = UUID().uuidString.prefix(6).lowercased()
               try? rawData.write(
-                to: dir.appendingPathComponent("CINELENS_RAW_\(Int(Date().timeIntervalSince1970)).dng"),
+                to: dir.appendingPathComponent("CINELENS_RAW_\(Int(Date().timeIntervalSince1970))_\(dngUid).dng"),
                 options: .atomic
               )
             }
@@ -12492,6 +12802,7 @@ final class NativeCinemaCameraEngine: NSObject,
     needsPauseOffsetUpdate = false
     pausedAccumulatedOffset = .zero
     lastWrittenVideoPTS = nil
+    lastWrittenAudioEndPTS = nil
     let prefix = proRes ? "CINELENS_PRORES_" : "CINELENS_REC_"
     recordURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(prefix)\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).mov")
@@ -12602,6 +12913,7 @@ final class NativeCinemaCameraEngine: NSObject,
       vIn?.markAsFinished()
       aIn?.markAsFinished()
       writer.finishWriting {
+        Self.videoWriterContext.clearCaches()
         AppDelegate.p3GradingContext.clearCaches()
         AppDelegate.gradingContext.clearCaches()
         DispatchQueue.main.async {
@@ -12653,7 +12965,7 @@ final class NativeCinemaCameraEngine: NSObject,
     if CMTimeCompare(offset, .zero) == 0 { return sample }
     var count: CMItemCount = 0
     CMSampleBufferGetSampleTimingInfoArray(sample, entryCount: 0, arrayToFill: nil, entriesNeededOut: &count)
-    guard count > 0 else { return sample }
+    guard count > 0 else { return nil }
     var info = [CMSampleTimingInfo](repeating: CMSampleTimingInfo(), count: Int(count))
     guard CMSampleBufferGetSampleTimingInfoArray(
       sample,
@@ -12661,7 +12973,7 @@ final class NativeCinemaCameraEngine: NSObject,
       arrayToFill: &info,
       entriesNeededOut: &count
     ) == noErr else {
-      return sample
+      return nil
     }
     for i in 0..<Int(count) {
       if info[i].presentationTimeStamp.isValid {
@@ -12686,7 +12998,6 @@ final class NativeCinemaCameraEngine: NSObject,
     guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
     stateLock.lock()
     let rec = isRecording && !isRecordingPaused && timelapseInterval <= 0.0 && !needsPauseOffsetUpdate
-    let offset = pausedAccumulatedOffset
     stateLock.unlock()
     guard rec else { return }
 
@@ -12696,14 +13007,22 @@ final class NativeCinemaCameraEngine: NSObject,
       let writer = self.recordWriter
       let aIn = self.recordAudioInput
       let start = self.recordStartPTS
-      let stillRec = self.isRecording && !self.isRecordingPaused && self.timelapseInterval <= 0.0
+      let offset = self.pausedAccumulatedOffset
+      let stillRec = self.isRecording && !self.isRecordingPaused && self.timelapseInterval <= 0.0 && !self.needsPauseOffsetUpdate
       self.stateLock.unlock()
       guard stillRec, let w = writer, w.status == .writing,
             let audioIn = aIn, let sPTS = start else { return }
       guard let adjusted = Self.shiftSampleBuffer(sampleBuffer, by: offset) else { return }
       let pts = CMSampleBufferGetPresentationTimeStamp(adjusted)
-      if CMTimeCompare(pts, sPTS) >= 0 && audioIn.isReadyForMoreMediaData {
-        audioIn.append(adjusted)
+      guard pts.isValid, CMTimeCompare(pts, sPTS) >= 0 else { return }
+      if let prevEnd = self.lastWrittenAudioEndPTS, CMTimeCompare(pts, prevEnd) < 0 {
+        return
+      }
+      if audioIn.isReadyForMoreMediaData && audioIn.append(adjusted) {
+        let dur = CMSampleBufferGetDuration(adjusted)
+        self.lastWrittenAudioEndPTS = (dur.isValid && CMTimeCompare(dur, .zero) > 0)
+          ? CMTimeAdd(pts, dur)
+          : pts
       }
     }
   }
@@ -12735,6 +13054,7 @@ final class NativeCinemaCameraEngine: NSObject,
     let fStop = apertureFStop
     let aspect = frameAspectRatio
     let crop = trueCrop
+    let desq = anamorphicDesqueeze
     let wmStyle = watermarkStyle
     let wmTheme = watermarkTheme
     let wmText = watermarkText
@@ -12802,7 +13122,7 @@ final class NativeCinemaCameraEngine: NSObject,
       }
     }
 
-    let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || splitCmp
+    let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || splitCmp || desq > 1.01
     let canWrite = shouldWriteFrame
     if canWrite { isWritingFrame = true }
     let canPreview = wantsGpuGrade && !isRenderingPreview
@@ -12878,6 +13198,10 @@ final class NativeCinemaCameraEngine: NSObject,
               isVideo: true
             )
           }
+          if desq > 1.01 {
+            // Scale Y by 1/desq rather than inflating X past 4096px HEVC hardware encoder limits.
+            fullCI = fullCI.transformed(by: CGAffineTransform(scaleX: 1.0, y: CGFloat(1.0 / desq)))
+          }
           if aspect > 0.1 {
             fullCI = Self.applyFrameAspect(to: fullCI, ratio: aspect, trueCrop: crop)
           }
@@ -12915,6 +13239,9 @@ final class NativeCinemaCameraEngine: NSObject,
             )
           }
           // 768px max side keeps GPU preview < 2ms on A16/A17/A18 while staying razor-sharp on screen!
+          if desq > 1.01 {
+            ci = ci.transformed(by: CGAffineTransform(scaleX: 1.0, y: CGFloat(1.0 / desq)))
+          }
           let maxSide = max(ci.extent.width, ci.extent.height)
           if maxSide > 768.0 {
             let factor = 768.0 / maxSide
@@ -13275,9 +13602,16 @@ final class NativeCinemaCameraEngine: NSObject,
         cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
         cube.setValue(look.cubeData, forKey: "inputCubeData")
         cube.setValue(srgb, forKey: "inputColorSpace")
-        graded = cube.outputImage?.cropped(to: extent) ?? ci
+        if let out = cube.outputImage {
+          let mixed = look.cubeMix < 0.999
+            ? FilmLook.scaled(out, by: look.cubeMix).composited(over: ci)
+            : out
+          graded = mixed.cropped(to: extent)
+        } else {
+          graded = ci
+        }
       } else {
-        graded = ci
+        graded = AppDelegate.colorMatrixImage(matrix, to: ci)
       }
       if !forPreview && look.shadowDepth > 0.005 {
         graded = FilmEngine.applyShadowDepth(to: graded, strength: look.shadowDepth).cropped(to: extent)
@@ -13376,17 +13710,22 @@ final class NativeCinemaCameraEngine: NSObject,
           ]
         )
         if timelapseInterval <= 0.0 {
-          let audioSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVNumberOfChannelsKey: 1,
-            AVSampleRateKey: 44100,
-            AVEncoderBitRateKey: 192000,
-          ]
-          let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-          aIn.expectsMediaDataInRealTime = true
-          if writer.canAdd(aIn) {
-            writer.add(aIn)
-            recordAudioInput = aIn
+          // Use hardware-recommended AAC settings so stereo 48kHz USB-C mics & Bluetooth HFP mics never crash!
+          let audioSettings: [String: Any] =
+            self.audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any]
+            ?? [
+              AVFormatIDKey: kAudioFormatMPEG4AAC,
+              AVNumberOfChannelsKey: 1,
+              AVSampleRateKey: 44100,
+              AVEncoderBitRateKey: 192000,
+            ]
+          if writer.canApply(outputSettings: audioSettings, forMediaType: .audio) {
+            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            aIn.expectsMediaDataInRealTime = true
+            if writer.canAdd(aIn) {
+              writer.add(aIn)
+              recordAudioInput = aIn
+            }
           }
         }
         if writer.startWriting() {
