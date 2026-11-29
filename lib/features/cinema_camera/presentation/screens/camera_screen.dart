@@ -11,6 +11,8 @@ import 'package:go_router/go_router.dart';
 
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/l10n/app_strings.dart';
+import '../../../../core/licensing/license_activation_sheet.dart';
+import '../../../../core/licensing/license_service.dart';
 import '../../../../core/routing/capture_args.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../domain/entities/cinema_tone.dart';
@@ -1204,8 +1206,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   tones: state.orderedTones,
                   selectedTone: state.selectedTone,
                   favoriteToneIds: state.favoriteToneIds,
+                  isProUnlocked: ref.watch(licenseProvider).isPro,
                   onToggleFavorite: (t) => _notifier.toggleFavoriteTone(t.id),
-                  onToneSelected: _notifier.selectTone,
+                  onToneSelected: _handleToneSelected,
                   onOpenCustomCreator: _openCustomToneEditor,
                   onDeleteCustomTone: _confirmDeleteTone,
                   compact: true,
@@ -1459,8 +1462,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   tones: state.orderedTones,
                   selectedTone: state.selectedTone,
                   favoriteToneIds: state.favoriteToneIds,
+                  isProUnlocked: ref.watch(licenseProvider).isPro,
                   onToggleFavorite: (t) => _notifier.toggleFavoriteTone(t.id),
-                  onToneSelected: _notifier.selectTone,
+                  onToneSelected: _handleToneSelected,
                   onOpenCustomCreator: _openCustomToneEditor,
                   onDeleteCustomTone: _confirmDeleteTone,
                   compact: isLandscape,
@@ -2350,7 +2354,34 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     }
   }
 
+  Future<void> _handleToneSelected(CinemaTone tone) async {
+    final isPro = ref.read(licenseProvider).isPro;
+    if (!isPro &&
+        !LicenseVerifier.isToneFree(
+          tone.id,
+          isCustom: tone.isCustom,
+          isLut: tone.isLutTone,
+        )) {
+      final unlocked = await showLicenseActivationSheet(
+        context,
+        featureName: tone.name,
+      );
+      if (unlocked == true && mounted) {
+        _notifier.selectTone(tone);
+      }
+      return;
+    }
+    _notifier.selectTone(tone);
+  }
+
   Future<void> _openCustomToneEditor() async {
+    if (!ref.read(licenseProvider).isPro) {
+      final unlocked = await showLicenseActivationSheet(
+        context,
+        featureName: 'Custom Tone Studio',
+      );
+      if (unlocked != true || !mounted) return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,

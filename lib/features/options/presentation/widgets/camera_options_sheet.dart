@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/l10n/app_strings.dart';
+import '../../../../core/licensing/license_activation_sheet.dart';
+import '../../../../core/licensing/license_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../about/presentation/screens/about_screen.dart';
 import '../../../cinema_camera/domain/entities/film_look.dart';
@@ -113,6 +115,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
     final optionsNotifier = ref.read(cameraOptionsProvider.notifier);
     final cameraState = ref.watch(cinemaCameraProvider).valueOrNull;
     final cameraNotifier = ref.read(cinemaCameraProvider.notifier);
+    final license = ref.watch(licenseProvider);
     final haptics = options.hapticFeedback;
 
     final tabs = [s.tabExposure, s.tabLook, s.tabOptics, s.tabCamera];
@@ -127,15 +130,77 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: 10),
-            Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                children: [
+                  const SizedBox(width: 78),
+                  Expanded(
+                    child: Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () {
+                      if (haptics) HapticFeedback.selectionClick();
+                      showLicenseActivationSheet(context);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: license.isPro
+                            ? AppTheme.cinemaAmber.withValues(alpha: 0.16)
+                            : AppTheme.cinemaAmber,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.cinemaAmber.withValues(alpha: 0.7),
+                          width: 0.9,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            license.isPro
+                                ? Icons.verified_rounded
+                                : Icons.workspace_premium_rounded,
+                            size: 11,
+                            color: license.isPro
+                                ? AppTheme.cinemaAmber
+                                : Colors.black,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            license.isPro
+                                ? (license.isFounder ? 'FOUNDER' : 'PRO')
+                                : 'GET PRO',
+                            style: TextStyle(
+                              color: license.isPro
+                                  ? AppTheme.cinemaAmber
+                                  : Colors.black,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             // 4-Tab Segmented Bar
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -504,6 +569,13 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
         GestureDetector(
           onTap: () async {
             if (haptics) HapticFeedback.selectionClick();
+            if (!ref.read(licenseProvider).isPro) {
+              final unlocked = await showLicenseActivationSheet(
+                context,
+                featureName: 'Import .cube 3D LUT',
+              );
+              if (unlocked != true || !context.mounted) return;
+            }
             try {
               final added = await notifier.importCubeLuts();
               if (!context.mounted || added == 0) return;

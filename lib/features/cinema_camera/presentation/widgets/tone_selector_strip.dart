@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/licensing/license_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../domain/entities/cinema_tone.dart';
 
@@ -21,6 +22,9 @@ class ToneSelectorStrip extends StatelessWidget {
   /// The gallery editor has no custom-tone creator, so it hides that pill.
   final bool showCustomCard;
 
+  /// Whether PRO/Founder film stocks are unlocked via a License Key.
+  final bool isProUnlocked;
+
   const ToneSelectorStrip({
     super.key,
     required this.tones,
@@ -32,6 +36,7 @@ class ToneSelectorStrip extends StatelessWidget {
     this.onToggleFavorite,
     this.compact = false,
     this.showCustomCard = true,
+    this.isProUnlocked = true,
   });
 
   @override
@@ -78,6 +83,12 @@ class ToneSelectorStrip extends StatelessWidget {
           final tone = tones[index - (showCustomCard ? 1 : 0)];
           final isSelected = tone.id == selectedTone.id;
           final isFavorite = favoriteToneIds.contains(tone.id);
+          final isLocked = !isProUnlocked &&
+              !LicenseVerifier.isToneFree(
+                tone.id,
+                isCustom: tone.isCustom,
+                isLut: tone.isLutTone,
+              );
 
           return GestureDetector(
             onTap: () {
@@ -153,6 +164,14 @@ class ToneSelectorStrip extends StatelessWidget {
                               : Colors.white.withValues(alpha: 0.42),
                         ),
                       ),
+                    ),
+                  ],
+                  if (isLocked) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.lock_outline_rounded,
+                      size: 10.5,
+                      color: AppTheme.cinemaAmber.withValues(alpha: 0.78),
                     ),
                   ],
                   if (tone.isLutTone) ...[

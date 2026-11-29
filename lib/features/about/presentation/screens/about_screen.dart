@@ -1,18 +1,22 @@
 // lib/features/about/presentation/screens/about_screen.dart
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../../core/l10n/app_strings.dart';
+import '../../../../core/licensing/license_activation_sheet.dart';
+import '../../../../core/licensing/license_service.dart';
 import '../../../../core/theme/app_theme.dart';
 
-class AboutScreen extends StatelessWidget {
+class AboutScreen extends ConsumerWidget {
   const AboutScreen({super.key});
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.9.1 PRO';
+  static const String appVersion = '3.10.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -46,8 +50,23 @@ class AboutScreen extends StatelessWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.9.1 PRO',
+        version: 'v3.10.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Sistem Lisensi Offline & Crowdfunding Founder Pass (lynk.id/wisnu135): aktivasi instan dengan License Key (`CINE-FNDR-...` / `CINE-PROX-...`) tanpa butuh server atau internet',
+                'Akses Gratis 8 Film Stock Utama + Fitur Kamera 4K 50Hz Anti-Flicker untuk semua pengguna, sementara Founder / PRO License Key membuka permanen seluruh 33 Film Stock, Custom Tone Studio, dan Import .cube 3D LUT',
+                'Tombol cepat `GET PRO` / `FOUNDER` di Control Drawer & layar About yang langsung membuka toko resmi https://lynk.id/wisnu135 di Safari',
+              ]
+            : const [
+                'Offline Signed License Key & App Store Crowdfunding Founder Pass (lynk.id/wisnu135): instant offline activation with `CINE-FNDR-...` / `CINE-PROX-...` keys',
+                'Free tier includes 8 classic film stocks & full 4K 50Hz Anti-Flicker camera; PRO / Founder License Key permanently unlocks all 33 Film Stocks, Custom Tone Studio & .cube 3D LUT import',
+                'Quick `GET PRO` / `FOUNDER` pill in the Control Drawer & About screen linking directly to https://lynk.id/wisnu135',
+              ],
+      ),
+      (
+        version: 'v3.9.1 PRO',
+        tag: 'FIX',
         items: isId
             ? const [
                 'Fix Live Preview Lonjong / Ketarik saat Pindah Lensa (13mm Ultrawide ↔ 24mm Normal) di Landscape: hilangkan bug double-swap dimensi `previewWidth`/`previewHeight` antara Swift & Flutter `FittedBox` sehingga rasio viewfinder selalu presisi 1:1 di Portrait maupun Landscape',
@@ -643,8 +662,9 @@ class AboutScreen extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final s = AppStrings.of(context);
+    final license = ref.watch(licenseProvider);
 
     return Scaffold(
       backgroundColor: AppTheme.backgroundBlack,
@@ -730,6 +750,91 @@ class AboutScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
+
+            // Founder Pass / Offline License Key & Crowdfunding Card
+            InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                showLicenseActivationSheet(context);
+              },
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                decoration: BoxDecoration(
+                  color: license.isPro
+                      ? AppTheme.cinemaAmber.withValues(alpha: 0.12)
+                      : AppTheme.surfaceDark,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppTheme.cinemaAmber.withValues(
+                      alpha: license.isPro ? 0.75 : 0.45,
+                    ),
+                    width: license.isPro ? 1.2 : 1.0,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: AppTheme.cinemaAmber.withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        license.isPro
+                            ? CupertinoIcons.checkmark_seal_fill
+                            : Icons.workspace_premium_rounded,
+                        color: AppTheme.cinemaAmber,
+                        size: 19,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            license.isPro
+                                ? (license.holderName != null &&
+                                        license.holderName!.isNotEmpty
+                                    ? '${license.tier.badgeLabel} · ${license.holderName}'
+                                    : license.tier.badgeLabel)
+                                : (s.isId
+                                    ? 'Aktivasi License Key / Founder Pass'
+                                    : 'Activate License Key / Founder Pass'),
+                            style: const TextStyle(
+                              color: AppTheme.cinemaAmber,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            license.isPro
+                                ? (license.licenseKey ?? 'Lifetime PRO Unlocked')
+                                : (s.isId
+                                    ? 'Dukung Crowdfunding App Store di lynk.id/wisnu135'
+                                    : 'Support App Store launch at lynk.id/wisnu135'),
+                            style: const TextStyle(
+                              color: AppTheme.textSecondary,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppTheme.cinemaAmber,
+                      size: 20,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
 
             // Collapsible Changelog Action Button (details shown only on tap)
             InkWell(
