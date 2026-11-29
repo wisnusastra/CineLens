@@ -2518,8 +2518,7 @@ final class ExportProgressReporter {
     var savedHeifToPhotos = false
     if heif10Bit {
       var heifImage = output
-      if let srcBytes = sourceMetadataBytes,
-         let src = CGImageSourceCreateWithData(srcBytes as CFData, nil),
+      if let src = CGImageSourceCreateWithData(sourceMetadataBytes as CFData, nil),
          let rawProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
         var cleaned: [String: Any] = [kCGImagePropertyOrientation as String: 1]
         if let exif = rawProps[kCGImagePropertyExifDictionary as String] {
@@ -4916,7 +4915,7 @@ struct FilmLook {
   }
 
   /// Premultiplied scale of an opaque image, used for partial mixes.
-  private static func scaled(_ image: CIImage, by factor: Double) -> CIImage {
+  static func scaled(_ image: CIImage, by factor: Double) -> CIImage {
     let f = CGFloat(factor)
     return image.applyingFilter(
       "CIColorMatrix",
