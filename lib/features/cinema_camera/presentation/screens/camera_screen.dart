@@ -2976,11 +2976,11 @@ class _CameraWatermarkSheetState extends ConsumerState<_CameraWatermarkSheet> {
                         child: TextField(
                           controller: _sigCtrl,
                           textInputAction: TextInputAction.done,
-                          onSubmitted: (value) {
-                            notifier.setCameraWatermark(
-                              customText: value.trim(),
-                            );
-                            FocusScope.of(context).unfocus();
+                          onSubmitted: (value) async {
+                            await notifier.setPhotographerSignature(value);
+                            if (context.mounted) {
+                              FocusScope.of(context).unfocus();
+                            }
                           },
                           style: const TextStyle(
                             color: AppTheme.textPrimary,
