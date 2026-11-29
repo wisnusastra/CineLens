@@ -980,10 +980,13 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     required bool isLandscape,
     required bool hasLiveMetal,
   }) {
-    // NativeCinemaCameraEngine reports portrait dimensions (e.g. 1080×1920).
+    // Normalize to short/long side first so the feed box always matches the
+    // live UI orientation, regardless of how native reported the dimensions.
     final previewSize = state.previewSize;
-    final feedWidth = isLandscape ? previewSize.height : previewSize.width;
-    final feedHeight = isLandscape ? previewSize.width : previewSize.height;
+    final shortSide = previewSize.shortestSide > 1 ? previewSize.shortestSide : 1080.0;
+    final longSide = previewSize.longestSide > 1 ? previewSize.longestSide : 1920.0;
+    final feedWidth = isLandscape ? longSide : shortSide;
+    final feedHeight = isLandscape ? shortSide : longSide;
 
     final textureFeed = RepaintBoundary(
       child: SizedBox.expand(

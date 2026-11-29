@@ -11305,7 +11305,9 @@ final class NativeCinemaCameraEngine: NSObject,
       self.stateLock.lock()
       let rec = self.isRecording
       self.stateLock.unlock()
-      guard !rec, target != self.activeVideoOrientation else { return }
+      guard !rec else { return }
+      let connDrifted = self.videoOutput.connection(with: .video)?.videoOrientation != target
+      guard target != self.activeVideoOrientation || connDrifted else { return }
       self.activeVideoOrientation = target
       self.applyOrientationToConnections(target)
     }
@@ -11341,8 +11343,11 @@ final class NativeCinemaCameraEngine: NSObject,
         object: nil,
         queue: .main
       ) { [weak self] _ in
-        // Slight delay lets UIWindowScene.interfaceOrientation settle after rotation.
+        // Check at 0.08s and 0.32s so slow UIWindowScene rotation animations never leave videoOrientation behind.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+          self?.syncOrientationIfNeeded()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
           self?.syncOrientationIfNeeded()
         }
       }
@@ -11613,6 +11618,7 @@ final class NativeCinemaCameraEngine: NSObject,
         && self.currentHiRes48MP == hiRes48MP
         && self.session.isRunning
       if sameHardware {
+        self.applyOrientationToConnections(desiredOrientation)
         let minZoom = Double(targetDevice.minAvailableVideoZoomFactor)
         self.applyZoomLocked(device: targetDevice, factor: max(minZoom, requestedZoom))
         self.currentLensId = requestedLensId ?? targetDevice.uniqueID
@@ -11813,6 +11819,14 @@ final class NativeCinemaCameraEngine: NSObject,
         self.session.commitConfiguration()
       }
 
+      // Re-assert orientation + mirroring after all session/format commits so
+      // lens switches can never reset vConn.videoOrientation back to default.
+      self.applyOrientationToConnections(self.activeVideoOrientation)
+      if let vConn = self.videoOutput.connection(with: .video), vConn.isVideoMirroringSupported {
+        vConn.automaticallyAdjustsVideoMirroring = false
+        vConn.isVideoMirrored = (position == .front)
+      }
+
       if let vConn = self.videoOutput.connection(with: .video),
          vConn.isVideoStabilizationSupported {
         if isVideo {
@@ -11838,13 +11852,15 @@ final class NativeCinemaCameraEngine: NSObject,
         self.session.startRunning()
       }
 
-      // Record dimensions matching active orientation (landscape vs portrait!)
+      // Always report portrait-normalized dimensions (short side = width).
+      // Dart swaps them itself based on the live UI orientation, so the value
+      // stays correct even when the phone rotates without a session rebuild
+      // (e.g. lens switch while landscape → no double-swap stretched preview).
       let dims = CMVideoFormatDescriptionGetDimensions(targetDevice.activeFormat.formatDescription)
-      let isLand = (self.activeVideoOrientation == .landscapeLeft || self.activeVideoOrientation == .landscapeRight)
-      let pw = Double(isLand ? max(dims.width, dims.height) : min(dims.width, dims.height))
-      let ph = Double(isLand ? min(dims.width, dims.height) : max(dims.width, dims.height))
-      self.previewWidth = pw > 10 ? pw : (isLand ? 1920 : 1080)
-      self.previewHeight = ph > 10 ? ph : (isLand ? 1080 : 1920)
+      let pw = Double(min(dims.width, dims.height))
+      let ph = Double(max(dims.width, dims.height))
+      self.previewWidth = pw > 10 ? pw : 1080
+      self.previewHeight = ph > 10 ? ph : 1920
       self.currentMode = mode
       self.currentResolution = resolution
       self.currentFps = fps
@@ -13237,13 +13253,26 @@ final class NativeCinemaCameraEngine: NSObject,
               by: CGAffineTransform(translationX: -ci.extent.origin.x, y: -ci.extent.origin.y)
             )
           }
-          // 768px max side keeps GPU preview < 2ms on A16/A17/A18 while staying razor-sharp on screen!
+          // Anamorphic desqueeze on the viewfinder: letterbox vertically inside
+          // the sensor frame so the buffer aspect never changes AND the full
+          // horizontal anamorphic field of view stays visible (zero stretch!).
           if desq > 1.01 {
-            ci = ci.transformed(by: CGAffineTransform(scaleX: 1.0, y: CGFloat(1.0 / desq)))
+            let srcExt = ci.extent
+            let sy = CGFloat(1.0 / desq)
+            let newH = srcExt.height * sy
+            let offsetY = (srcExt.height - newH) / 2.0
+            let blackBg = CIImage(color: .black).cropped(to: srcExt)
+            let squeezed = ci
+              .transformed(by: CGAffineTransform(scaleX: 1.0, y: sy))
+              .transformed(by: CGAffineTransform(translationX: 0, y: offsetY))
+            ci = squeezed.composited(over: blackBg).cropped(to: srcExt)
           }
+          // 1280px idle / 960px while recording: sharp on Pro Max screens while
+          // leaving GPU headroom for the full-res 4K writer path.
+          let previewMax: CGFloat = recording ? 960.0 : 1280.0
           let maxSide = max(ci.extent.width, ci.extent.height)
-          if maxSide > 768.0 {
-            let factor = 768.0 / maxSide
+          if maxSide > previewMax {
+            let factor = previewMax / maxSide
             ci = ci.transformed(by: CGAffineTransform(scaleX: factor, y: factor))
           }
           let w = max(2, Int(floor(ci.extent.width / 2.0) * 2.0))

@@ -12,7 +12,7 @@ class AboutScreen extends StatelessWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.9.0 PRO';
+  static const String appVersion = '3.9.1 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -46,8 +46,23 @@ class AboutScreen extends StatelessWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.9.0 PRO',
+        version: 'v3.9.1 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Live Preview Lonjong / Ketarik saat Pindah Lensa (13mm Ultrawide ↔ 24mm Normal) di Landscape: hilangkan bug double-swap dimensi `previewWidth`/`previewHeight` antara Swift & Flutter `FittedBox` sehingga rasio viewfinder selalu presisi 1:1 di Portrait maupun Landscape',
+                'Fix Drift Orientasi saat Pindah Focal Fast-Path (`24mm` ↔ `35mm` ↔ `48mm`) & Rotasi Cepat: sinkronkan ulang `videoOrientation` dan mirroring setelah setiap commit sesi serta tambahkan self-healing orientasi 2-tahap (80ms & 320ms)',
+                'Upgrade Ketajaman Live Metal Viewfinder (1280px idle / 960px rekam) + Letterbox Anamorphic Desqueeze tanpa memotong sisi kiri-kanan atau menarik rasio tekstur',
+              ]
+            : const [
+                'Fixed Stretched / Elongated Live Preview after Switching Lenses (13mm Ultrawide ↔ 24mm Normal) in Landscape: eliminated the Swift↔Dart double-swap on `previewWidth`/`previewHeight` so viewfinder aspect ratio always stays 1:1 across Portrait and Landscape',
+                'Fixed Orientation Drift on Same-Hardware Lens Switches (`24mm` ↔ `35mm` ↔ `48mm`) & Fast Rotations: re-asserts `videoOrientation` & mirroring after session commits plus 2-stage self-healing orientation sync (80ms & 320ms)',
+                'Upgraded Live Metal Viewfinder sharpness (1280px idle / 960px recording) + full-FOV letterboxed Anamorphic Desqueeze preview with zero texture stretching',
+              ],
+      ),
+      (
+        version: 'v3.9.0 PRO',
+        tag: 'AUDIT',
         items: isId
             ? const [
                 'Audit Menyeluruh Seluruh Script Swift & Dart (~33.000 Baris) — 40+ Perbaikan Kritis:',
