@@ -343,11 +343,13 @@ class CinemaCameraState {
       ? frameFormat.aspectRatio
       : (isAnamorphicRatio ? 2.39 : 0.0);
 
-  /// Target shutter speed for the 180° cinema rule (`1/50s` = 172.8° when
-  /// shooting 24fps under 50Hz AC mains to eliminate indoor LED flicker!).
+  /// Target shutter speed for the 180° cinema rule, snapped to pure 50Hz AC mains
+  /// harmonics (`1/50s` at 24/30fps, `1/100s` at 60fps) when 50Hz Anti-Flicker is
+  /// active so indoor LEDs in 50Hz countries never band even at 30/60fps!
   double get target180ShutterSeconds {
-    if (antiFlickerMode == '50hz' && frameRate.value == 24) {
-      return 1.0 / 50.0;
+    if (antiFlickerMode == '50hz') {
+      if (frameRate.value <= 30) return 1.0 / 50.0;
+      if (frameRate.value <= 60) return 1.0 / 100.0;
     }
     return 1.0 / (frameRate.value * 2);
   }

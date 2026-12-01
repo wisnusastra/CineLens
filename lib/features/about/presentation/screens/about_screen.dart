@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.1 PRO';
+  static const String appVersion = '3.10.2 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.1 PRO',
+        version: 'v3.10.2 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Anti-Flicker Ruangan Gelap (5 Audit Bug): hentikan reset `activeVideoMinFrameDuration` oleh `commitConfiguration()`, matikan Auto Low-Light Boost & Global Tone Mapping iOS, dan kunci FPS konstan penuh setelah session aktif',
+                'Auto-ISO Anti-Flicker Completion-Gated + EMA Filter: menunggu callback sensor + 2 frame settle sebelum koreksi berikutnya, menghilangkan kedip/pumping kecerahan di ISO tinggi, plus dukungan shutter low-light murni 1/25s (50Hz @ 24fps) & 1/30s (60Hz)',
+                'Fix 180° Shutter di 30fps (1/50s) & 60fps (1/100s) untuk listrik 50Hz Indonesia serta hilangkan kedip -0.25 EV saat mulai tekan rekam',
+              ]
+            : const [
+                'Low-Light Anti-Flicker Overhaul (5 Audited Fixes): prevent trailing `commitConfiguration()` from resetting `activeVideoMinFrameDuration`, disable iOS Auto Low-Light Boost & Global Tone Mapping, and re-assert constant video FPS after session start',
+                'Completion-Gated EMA Auto-ISO Controller: waits for `setExposureModeCustom` completion + 2-frame settle before metering again (zero dark-room brightness pumping), with exact rational `CMTime` shutters including full-cycle low-light 1/25s (50Hz @ 24fps) & 1/30s (60Hz)',
+                'Fixed 50Hz 180° shutter snap at 30fps (1/50s) & 60fps (1/100s) and removed the -0.25 EV dip when starting a recording',
+              ],
+      ),
+      (
+        version: 'v3.10.1 PRO',
+        tag: 'NOCTURNE',
         items: isId
             ? const [
                 'Film Stock Baru — Nocturne 200T (Stadium Rain · Cyan 200°): kalibrasi low-key chiaroscuro malam dengan bayangan midnight-obsidian pekat, kabut/hujan Petroleum Cyan 200.8°, inti lampu Warm Champagne-Ivory, bloom Pro-Mist 1/4 & proteksi warna kulit alami',

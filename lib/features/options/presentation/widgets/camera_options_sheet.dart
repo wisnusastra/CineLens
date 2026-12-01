@@ -520,9 +520,8 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             ),
             _SwitchCardData(
               title: s.rule180,
-              subtitle: state.antiFlickerMode == '50hz' &&
-                      state.frameRate.value == 24
-                  ? '1/50s · 50Hz'
+              subtitle: state.antiFlickerMode == '50hz'
+                  ? '1/${(1 / state.target180ShutterSeconds).round()}s · 50Hz'
                   : '1/${(1 / state.target180ShutterSeconds).round()}s',
               active: state.is180ShutterLocked,
               enabled: available,

@@ -278,10 +278,24 @@ void main() {
 
       final state30 = state50.copyWith(
         frameRate: CaptureFrameRate.fps30,
+        shutterSeconds: 1.0 / 50.0,
+      );
+      expect(state30.target180ShutterSeconds, closeTo(1.0 / 50.0, 1e-6));
+      expect(state30.is180ShutterLocked, isTrue);
+
+      final state60fps50hz = state50.copyWith(
+        frameRate: CaptureFrameRate.fps60,
+        shutterSeconds: 1.0 / 100.0,
+      );
+      expect(state60fps50hz.target180ShutterSeconds, closeTo(1.0 / 100.0, 1e-6));
+      expect(state60fps50hz.is180ShutterLocked, isTrue);
+
+      final state30fps60hz = state60.copyWith(
+        frameRate: CaptureFrameRate.fps30,
         shutterSeconds: 1.0 / 60.0,
       );
-      expect(state30.target180ShutterSeconds, closeTo(1.0 / 60.0, 1e-6));
-      expect(state30.is180ShutterLocked, isTrue);
+      expect(state30fps60hz.target180ShutterSeconds, closeTo(1.0 / 60.0, 1e-6));
+      expect(state30fps60hz.is180ShutterLocked, isTrue);
     });
   });
 }

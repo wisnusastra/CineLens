@@ -11284,7 +11284,7 @@ final class NativeCinemaCameraEngine: NSObject,
   private var sessionObservers: [NSObjectProtocol] = []
   private var activeVideoOrientation: AVCaptureVideoOrientation = .portrait
 
-  // v3.8 Anti-Flicker Shutter-Priority Auto-ISO & Video Highlight Protection
+  // v3.8 / v3.10.2 Anti-Flicker Shutter-Priority Auto-ISO & Video Highlight Protection
   private var antiFlickerMode: String = "50hz"   // "50hz" | "60hz" | "off"
   private var isVideoModeSnapshot: Bool = false
   private var manualExposureActive: Bool = false
@@ -11293,6 +11293,11 @@ final class NativeCinemaCameraEngine: NSObject,
   private var antiFlickerTimer: DispatchSourceTimer?
   private var antiFlickerStepIndex: Int = 0
   private var antiFlickerInitialized: Bool = false
+  private var antiFlickerInFlight: Bool = false
+  private var antiFlickerInFlightSince: CFTimeInterval = 0
+  private var antiFlickerSettleUntil: CFTimeInterval = 0
+  private var antiFlickerEmaErrEV: Double = 0.0
+  private var antiFlickerEmaValid: Bool = false
 
   var isAntiFlickerEngaged: Bool {
     stateLock.lock()
@@ -11810,57 +11815,18 @@ final class NativeCinemaCameraEngine: NSObject,
 
       self.session.commitConfiguration()
 
-      // 7. Apply custom 60fps format (if selected), lock video frame rate, disable SDR->HLG HDR,
-      //    engage smooth AF, and configure iOS 16+ maxPhotoDimensions from the freshly committed format!
-      var stabActive = false
-      var stabMode = 0
-      do {
-        try targetDevice.lockForConfiguration()
-        if let customFmt = customVideoFormat {
+      // 7. Apply custom 60fps format first (if selected), then configure iOS 16+
+      //    maxPhotoDimensions BEFORE locking video FPS / HDR / Low-Light Boost so a
+      //    trailing `session.commitConfiguration()` can NEVER reset `activeVideoMinFrameDuration`
+      //    back to variable low-light FPS!
+      if let customFmt = customVideoFormat {
+        do {
+          try targetDevice.lockForConfiguration()
           targetDevice.activeFormat = customFmt
-        }
-        if targetDevice.activeFormat.isVideoHDRSupported {
-          if targetDevice.automaticallyAdjustsVideoHDREnabled {
-            targetDevice.automaticallyAdjustsVideoHDREnabled = false
-          }
-          if targetDevice.isVideoHDREnabled {
-            targetDevice.isVideoHDREnabled = false
-          }
-        }
-        if isVideo {
-          let desiredFps = Double(fps)
-          let supported = targetDevice.activeFormat.videoSupportedFrameRateRanges.contains {
-            desiredFps >= $0.minFrameRate && desiredFps <= $0.maxFrameRate
-          }
-          if supported {
-            let dur = CMTime(value: 1, timescale: CMTimeScale(desiredFps))
-            targetDevice.activeVideoMinFrameDuration = dur
-            targetDevice.activeVideoMaxFrameDuration = dur
-          }
-          if targetDevice.isFocusPointOfInterestSupported {
-            targetDevice.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
-          }
-          if targetDevice.isFocusModeSupported(.continuousAutoFocus) {
-            targetDevice.focusMode = .continuousAutoFocus
-          }
-          if targetDevice.isSmoothAutoFocusSupported {
-            targetDevice.isSmoothAutoFocusEnabled = true
-          }
-        }
-        self.stateLock.lock()
-        let savedBias = self.desiredExposureBias
-        let isManualExp = self.manualExposureActive
-        self.stateLock.unlock()
-        if !isManualExp {
-          let clampedBias = Float(
-            min(max(savedBias, Double(targetDevice.minExposureTargetBias)), Double(targetDevice.maxExposureTargetBias))
-          )
-          targetDevice.setExposureTargetBias(clampedBias, completionHandler: nil)
-        }
-        targetDevice.unlockForConfiguration()
-      } catch {}
+          targetDevice.unlockForConfiguration()
+        } catch {}
+      }
 
-      // Configure iOS 16+ maxPhotoDimensions AFTER commitConfiguration() so activeFormat is up to date!
       if #available(iOS 16.0, *) {
         let dims = targetDevice.activeFormat.supportedMaxPhotoDimensions
         self.session.beginConfiguration()
@@ -11873,6 +11839,63 @@ final class NativeCinemaCameraEngine: NSObject,
         }
         self.session.commitConfiguration()
       }
+
+      // 8. Lock video frame rate, unconditionally disable Video HDR, Auto Low-Light Boost,
+      //    and Global Tone Mapping (eliminating dark-room variable FPS & brightness pumping!),
+      //    and engage smooth AF.
+      var stabActive = false
+      var stabMode = 0
+      let applyVideoDeviceLocks: () -> Void = {
+        do {
+          try targetDevice.lockForConfiguration()
+          if targetDevice.activeFormat.isVideoHDRSupported {
+            if targetDevice.automaticallyAdjustsVideoHDREnabled {
+              targetDevice.automaticallyAdjustsVideoHDREnabled = false
+            }
+            if targetDevice.isVideoHDREnabled {
+              targetDevice.isVideoHDREnabled = false
+            }
+          }
+          if targetDevice.isLowLightBoostSupported && targetDevice.automaticallyEnablesLowLightBoostWhenAvailable {
+            targetDevice.automaticallyEnablesLowLightBoostWhenAvailable = false
+          }
+          if targetDevice.activeFormat.isGlobalToneMappingSupported && targetDevice.isGlobalToneMappingEnabled {
+            targetDevice.isGlobalToneMappingEnabled = false
+          }
+          if isVideo {
+            let desiredFps = Double(fps)
+            let supported = targetDevice.activeFormat.videoSupportedFrameRateRanges.contains {
+              desiredFps >= $0.minFrameRate && desiredFps <= $0.maxFrameRate
+            }
+            if supported {
+              let dur = CMTime(value: 1, timescale: CMTimeScale(desiredFps))
+              targetDevice.activeVideoMinFrameDuration = dur
+              targetDevice.activeVideoMaxFrameDuration = dur
+            }
+            if targetDevice.isFocusPointOfInterestSupported {
+              targetDevice.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
+            }
+            if targetDevice.isFocusModeSupported(.continuousAutoFocus) {
+              targetDevice.focusMode = .continuousAutoFocus
+            }
+            if targetDevice.isSmoothAutoFocusSupported {
+              targetDevice.isSmoothAutoFocusEnabled = true
+            }
+          }
+          self.stateLock.lock()
+          let savedBias = self.desiredExposureBias
+          let isManualExp = self.manualExposureActive
+          self.stateLock.unlock()
+          if !isManualExp {
+            let clampedBias = Float(
+              min(max(savedBias, Double(targetDevice.minExposureTargetBias)), Double(targetDevice.maxExposureTargetBias))
+            )
+            targetDevice.setExposureTargetBias(clampedBias, completionHandler: nil)
+          }
+          targetDevice.unlockForConfiguration()
+        } catch {}
+      }
+      applyVideoDeviceLocks()
 
       // Re-assert orientation + mirroring after all session/format commits so
       // lens switches can never reset vConn.videoOrientation back to default.
@@ -11899,12 +11922,18 @@ final class NativeCinemaCameraEngine: NSObject,
         stabMode = vConn.activeVideoStabilizationMode.rawValue
       }
 
-      // 8. Apply initial zoom directly on the discrete physical lens
+      // 9. Apply initial zoom directly on the discrete physical lens
       let minZoom = Double(targetDevice.minAvailableVideoZoomFactor)
       self.applyZoomLocked(device: targetDevice, factor: max(minZoom, requestedZoom))
 
-      if !self.session.isRunning {
+      let wasRunning = self.session.isRunning
+      if !wasRunning {
         self.session.startRunning()
+        // Re-assert strict constant FPS + HDR/Low-Light Boost OFF after startRunning()
+        // so named presets (.hd4K3840x2160 / .hd1920x1080) never revert to variable dark-room FPS!
+        if isVideo {
+          applyVideoDeviceLocks()
+        }
       }
 
       // Always report portrait-normalized dimensions (short side = width).
@@ -12086,20 +12115,31 @@ final class NativeCinemaCameraEngine: NSObject,
     antiFlickerTimer?.cancel()
     antiFlickerTimer = nil
     antiFlickerInitialized = false
+    antiFlickerInFlight = false
+    antiFlickerInFlightSince = 0
+    antiFlickerSettleUntil = 0
+    antiFlickerEmaErrEV = 0.0
+    antiFlickerEmaValid = false
   }
 
-  private func validAntiFlickerSteps(for device: AVCaptureDevice, mode: String) -> [Double] {
-    // Include fast daylight harmonics (up to 1/12800s / 1/15360s) so bright outdoor sun never blows out!
-    let baseSteps: [Double] = (mode == "60hz")
-      ? [1.0 / 60.0, 1.0 / 120.0, 1.0 / 240.0, 1.0 / 480.0, 1.0 / 960.0, 1.0 / 1920.0, 1.0 / 3840.0, 1.0 / 7680.0, 1.0 / 15360.0]
-      : [1.0 / 50.0, 1.0 / 100.0, 1.0 / 200.0, 1.0 / 400.0, 1.0 / 800.0, 1.0 / 1600.0, 1.0 / 3200.0, 1.0 / 6400.0, 1.0 / 12800.0]
+  /// Exact rational flicker-free shutter denominators:
+  /// - 50Hz mains (Indonesia/EU/Asia): 1/25s (low-light 2 full cycles @ 24fps), 1/50s (172.8° default), 1/100s...
+  /// - 60Hz mains (US/JP): 1/30s (low-light 2 full cycles @ 24/30fps), 1/60s, 1/120s...
+  private func validAntiFlickerSteps(for device: AVCaptureDevice, mode: String) -> [(denom: Int32, sec: Double)] {
+    let denoms: [Int32] = (mode == "60hz")
+      ? [30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360]
+      : [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800]
     let fmt = device.activeFormat
     let minSec = CMTimeGetSeconds(fmt.minExposureDuration)
     let fpsLimit = 1.0 / Double(max(currentFps, 24))
     let maxSec = min(CMTimeGetSeconds(fmt.maxExposureDuration), fpsLimit)
-    let filtered = baseSteps.filter { $0 >= minSec - 0.000001 && $0 <= maxSec + 0.00005 }
+    let filtered = denoms.compactMap { d -> (denom: Int32, sec: Double)? in
+      let s = 1.0 / Double(d)
+      return (s >= minSec - 0.000001 && s <= maxSec + 0.00005) ? (d, s) : nil
+    }
     if !filtered.isEmpty { return filtered }
-    return [min(max(1.0 / 100.0, minSec), maxSec)]
+    let fallbackDenom: Int32 = max(Int32(round(1.0 / min(max(1.0 / 100.0, minSec), maxSec))), 24)
+    return [(fallbackDenom, 1.0 / Double(fallbackDenom))]
   }
 
   private func syncAntiFlickerTimerOnSessionQueue(resetStep: Bool) {
@@ -12133,13 +12173,18 @@ final class NativeCinemaCameraEngine: NSObject,
 
     if resetStep {
       antiFlickerInitialized = false
+      antiFlickerInFlight = false
+      antiFlickerInFlightSince = 0
+      antiFlickerSettleUntil = 0
+      antiFlickerEmaErrEV = 0.0
+      antiFlickerEmaValid = false
     }
     if antiFlickerTimer != nil { return }
 
     let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
     timer.schedule(
       deadline: .now() + .milliseconds(120),
-      repeating: .milliseconds(125),
+      repeating: .milliseconds(160),
       leeway: .milliseconds(25)
     )
     timer.setEventHandler { [weak self] in
@@ -12149,10 +12194,14 @@ final class NativeCinemaCameraEngine: NSObject,
     timer.resume()
   }
 
-  /// Damped Shutter-Priority Auto-ISO loop:
-  /// Keeps shutter strictly on pure 50Hz (1/50, 1/100, 1/200...) or 60Hz
-  /// (1/60, 1/120, 1/240...) steps so indoor AC LED lights NEVER flicker or band,
-  /// while smoothly gliding ISO with anti-pumping damping & highlight headroom.
+  /// Completion-gated, EMA-damped Shutter-Priority Auto-ISO loop (v3.10.2):
+  /// - Uses exact rational `CMTime(value: 1, timescale: denom)` shutter durations so
+  ///   50Hz (1/25, 1/50, 1/100...) & 60Hz (1/30, 1/60, 1/120...) never drift against AC mains.
+  /// - Waits for `setExposureModeCustom` completion + 2-frame sensor settle before reading
+  ///   `exposureTargetOffset` again, eliminating dark-room brightness pumping/oscillation.
+  /// - Keeps 1/50s (50Hz) or 1/60s (60Hz) in normal light, and smoothly opens to full-cycle
+  ///   1/25s (50Hz @ 24fps) or 1/30s (60Hz @ 24/30fps) in dim rooms for 2× cleaner light
+  ///   and stronger suppression of dim PWM LEDs.
   private func stepAntiFlickerAutoISO() {
     guard session.isRunning, currentMode == "video24fps", let device = activeDevice else {
       cancelAntiFlickerTimer()
@@ -12166,6 +12215,18 @@ final class NativeCinemaCameraEngine: NSObject,
     stateLock.unlock()
     guard mode != "off", !isManual, !isLocked else {
       cancelAntiFlickerTimer()
+      return
+    }
+
+    let now = CACurrentMediaTime()
+    if antiFlickerInFlight {
+      // Safety valve if iOS drops a completion callback during a route/lens transition.
+      if now - antiFlickerInFlightSince < 0.70 {
+        return
+      }
+      antiFlickerInFlight = false
+    }
+    if now < antiFlickerSettleUntil {
       return
     }
 
@@ -12185,81 +12246,128 @@ final class NativeCinemaCameraEngine: NSObject,
     // Smooth, strictly-monotonic highlight headroom ramp: -0.25 EV at EV 0.0, tapering
     // linearly to 0.0 at ±0.5 EV so nudging EV to -0.1 always gets darker (never brighter!).
     let autoHeadroom: Double = 0.25 * max(0.0, 1.0 - abs(userBias) / 0.5)
+    let slowDenom: Int32 = (mode == "60hz") ? 30 : 25
+    let hasUltraLowLightStep = (steps.first?.denom == slowDenom) && steps.count > 1
+    let normalBaseIdx = hasUltraLowLightStep ? 1 : 0
+    let darkIsoTrigger = min(maxISO * 0.55, max(minISO * 14.0, 900.0))
 
-    // 1. Seamless zero-flash handoff on first tick after entering Video / switching lens
-    if !antiFlickerInitialized || device.exposureMode != .custom {
-      let initGain = pow(2.0, -autoHeadroom)
-      let evProduct = curDur * curISO * initGain
-      var chosenIdx = 0
-      for i in 0..<steps.count {
-        chosenIdx = i
-        if evProduct / steps[i] >= minISO * 1.05 {
-          break
-        }
-      }
-      let reqDur = CMTime(seconds: steps[chosenIdx], preferredTimescale: 1_000_000_000)
-      let targetDur = CMTimeMaximum(minDur, CMTimeMinimum(maxDur, reqDur))
-      let targetSec = max(CMTimeGetSeconds(targetDur), 0.00001)
-      let targetISO = min(max(evProduct / targetSec, minISO), maxISO)
+    let commitCustomExposure: (Int, Double) -> Void = { [weak self] targetIdx, targetISO in
+      guard let self = self else { return }
+      let reqDur = CMTime(value: 1, timescale: steps[targetIdx].denom)
+      let clampedDur = CMTimeMaximum(minDur, CMTimeMinimum(maxDur, reqDur))
+      let clampedISO = Float(min(max(targetISO, minISO), maxISO))
+      let settleDelay = max(0.085, 2.2 / Double(max(self.currentFps, 24)))
+      self.antiFlickerInFlight = true
+      self.antiFlickerInFlightSince = CACurrentMediaTime()
       do {
         try device.lockForConfiguration()
         device.setExposureModeCustom(
-          duration: targetDur,
-          iso: Float(targetISO),
-          completionHandler: nil
-        )
+          duration: clampedDur,
+          iso: clampedISO
+        ) { [weak self] _ in
+          guard let self = self else { return }
+          self.sessionQueue.async {
+            self.antiFlickerInFlight = false
+            self.antiFlickerSettleUntil = CACurrentMediaTime() + settleDelay
+          }
+        }
         device.unlockForConfiguration()
-        antiFlickerStepIndex = chosenIdx
-        antiFlickerInitialized = true
-      } catch {}
+        self.antiFlickerStepIndex = targetIdx
+        self.antiFlickerInitialized = true
+      } catch {
+        self.antiFlickerInFlight = false
+      }
+    }
+
+    // 1. Seamless zero-flash handoff on first tick after entering Video / switching lens
+    if !antiFlickerInitialized || device.exposureMode != .custom {
+      // Only apply highlight headroom when handing off from Auto Exposure (never double-apply!).
+      let initGain = (device.exposureMode != .custom) ? pow(2.0, -autoHeadroom) : 1.0
+      let evProduct = curDur * curISO * initGain
+      // Prefer crisp 1/50s (50Hz) or 1/60s (60Hz) in normal light; drop to 1/25s / 1/30s
+      // automatically only when the room is genuinely dark (ISO would exceed darkIsoTrigger).
+      var chosenIdx = normalBaseIdx
+      if hasUltraLowLightStep && (evProduct / steps[normalBaseIdx].sec) > darkIsoTrigger {
+        chosenIdx = 0
+      } else {
+        for i in normalBaseIdx..<steps.count {
+          chosenIdx = i
+          if evProduct / steps[i].sec >= minISO * 1.05 {
+            break
+          }
+        }
+      }
+      let targetSec = max(steps[chosenIdx].sec, 0.00001)
+      let targetISO = min(max(evProduct / targetSec, minISO), maxISO)
+      antiFlickerEmaErrEV = 0.0
+      antiFlickerEmaValid = false
+      commitCustomExposure(chosenIdx, targetISO)
       return
     }
 
-    // 2. Smooth damped Auto-ISO tracking via live iOS metering `exposureTargetOffset`
+    // 2. Smooth EMA-filtered Auto-ISO tracking via live iOS metering `exposureTargetOffset`
     let idx = min(max(antiFlickerStepIndex, 0), steps.count - 1)
-    let errEV = Double(device.exposureTargetOffset) + autoHeadroom
-    guard errEV.isFinite else { return }
+    let rawErrEV = Double(device.exposureTargetOffset) + autoHeadroom
+    guard rawErrEV.isFinite else { return }
 
-    // Deadband prevents micro-hunting on steady indoor scenes
-    if abs(errEV) < 0.08 { return }
+    if !antiFlickerEmaValid {
+      antiFlickerEmaErrEV = rawErrEV
+      antiFlickerEmaValid = true
+    } else {
+      antiFlickerEmaErrEV = antiFlickerEmaErrEV * 0.55 + rawErrEV * 0.45
+    }
+    let errEV = antiFlickerEmaErrEV
 
-    // Smooth proportional damping (max 0.35 EV per 125ms tick = cinema glide!)
-    let correction = min(max(errEV * 0.28, -0.35), 0.35)
+    // Wider deadband in high-ISO dark rooms prevents sensor noise & dim LEDs from pumping ISO
+    let deadband = (curISO >= 800.0) ? 0.16 : 0.11
+    if abs(errEV) < deadband { return }
+
+    // Smooth proportional damping (max 0.28 EV per settled cycle = zero-pump cinema glide!)
+    let correction = min(max(errEV * 0.22, -0.28), 0.28)
     var nextIdx = idx
     var nextISO = curISO * pow(2.0, -correction)
 
-    // Seamless Shutter-Priority step-up when ISO bottoms out in bright scenes (halve shutter, double ISO!)
-    if idx + 1 < steps.count && curISO <= minISO * 1.15 && errEV > 0.22 {
-      nextIdx = idx + 1
-      let ratio = steps[idx] / steps[nextIdx]
-      nextISO = curISO * ratio * pow(2.0, -correction)
-    } else if idx > 0 {
-      // Seamless Shutter-Priority step-down when low light pushes ISO high (strong hysteresis prevents bounce!)
-      let stepDownThreshold = min(maxISO * 0.45, max(minISO * 3.2, 220.0))
-      if curISO >= stepDownThreshold && errEV < -0.22 {
-        nextIdx = idx - 1
-        let ratio = steps[idx] / steps[nextIdx]
+    // Seamless Shutter-Priority step-up when light brightens
+    if idx + 1 < steps.count {
+      if hasUltraLowLightStep && idx == 0 {
+        // Leave 1/25s (or 1/30s) back to crisp 1/50s (or 1/60s) once the room brightens enough
+        let leaveDarkISO = min(maxISO * 0.24, max(minISO * 5.0, 320.0))
+        if curISO <= leaveDarkISO && errEV > 0.26 {
+          nextIdx = 1
+          let ratio = steps[idx].sec / steps[nextIdx].sec
+          nextISO = curISO * ratio * pow(2.0, -correction)
+        }
+      } else if curISO <= minISO * 1.15 && errEV > 0.22 {
+        nextIdx = idx + 1
+        let ratio = steps[idx].sec / steps[nextIdx].sec
         nextISO = curISO * ratio * pow(2.0, -correction)
       }
     }
 
-    let reqDur = CMTime(seconds: steps[nextIdx], preferredTimescale: 1_000_000_000)
-    let clampedDur = CMTimeMaximum(minDur, CMTimeMinimum(maxDur, reqDur))
+    // Seamless Shutter-Priority step-down when light dims (strong hysteresis prevents bounce!)
+    if nextIdx == idx && idx > 0 {
+      let stepDownThreshold: Double
+      let evThresh: Double
+      if hasUltraLowLightStep && idx == 1 {
+        stepDownThreshold = darkIsoTrigger
+        evThresh = -0.30
+      } else {
+        stepDownThreshold = min(maxISO * 0.45, max(minISO * 3.2, 220.0))
+        evThresh = -0.22
+      }
+      if curISO >= stepDownThreshold && errEV < evThresh {
+        nextIdx = idx - 1
+        let ratio = steps[idx].sec / steps[nextIdx].sec
+        nextISO = curISO * ratio * pow(2.0, -correction)
+      }
+    }
+
     let clampedISO = min(max(nextISO, minISO), maxISO)
-    if nextIdx == idx && abs(clampedISO - curISO) < max(0.8, curISO * 0.008) {
+    if nextIdx == idx && abs(clampedISO - curISO) < max(1.0, curISO * 0.012) {
       return
     }
 
-    do {
-      try device.lockForConfiguration()
-      device.setExposureModeCustom(
-        duration: clampedDur,
-        iso: Float(clampedISO),
-        completionHandler: nil
-      )
-      device.unlockForConfiguration()
-      antiFlickerStepIndex = nextIdx
-    } catch {}
+    commitCustomExposure(nextIdx, clampedISO)
   }
 
   func setFlashMode(_ mode: String) {
@@ -12888,8 +12996,19 @@ final class NativeCinemaCameraEngine: NSObject,
     stateLock.unlock()
 
     // Ensure the single capture session + audio session are actively running
-    // (recovers instantly if AVPlayer on /preview interrupted the session!).
-    resume()
+    // without resetting an already-settled Anti-Flicker exposure mid-take!
+    sessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      if self.currentMode == "video24fps" {
+        self.ensurePlayAndRecordAudioSession()
+      }
+      if !self.session.isRunning && self.videoInput != nil {
+        self.session.startRunning()
+        self.syncAntiFlickerTimerOnSessionQueue(resetStep: true)
+      } else {
+        self.syncAntiFlickerTimerOnSessionQueue(resetStep: false)
+      }
+    }
 
     // Safety watchdog: never leave `isRecording = true` stuck if camera frames fail to arrive.
     DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
