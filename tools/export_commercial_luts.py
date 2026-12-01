@@ -209,27 +209,27 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
         s = min(max(s * (1.0 + 0.24 * blue_zone - 0.32 * yellow_zone), 0.0), 1.0)
         skin_keep = 0.68
     elif profile == "nocturne_200t":
-        orig_chroma = smoothstep(0.16, 0.42, s0)
-        cool_pull = hue_bell(h, 204.0, 92.0) * smoothstep(0.06, 0.30, s)
-        green_orig = hue_bell(h0, 96.0, 44.0) * orig_chroma * (1.0 - warm_light_orig)
-        h += shortest_hue_delta(h, 201.0) * 0.42 * cool_pull
-        h += shortest_hue_delta(h, 192.0) * 0.44 * green_orig
-        s = min(max(s * (1.0 - 0.26 * green_orig + 0.08 * cool_pull), 0.0), 1.0)
-        v = min(max(v * (1.0 - 0.18 * green_orig), 0.0), 1.0)
+        orig_chroma = smoothstep(0.14, 0.38, s0)
+        cool_pull = hue_bell(h, 204.0, 95.0) * smoothstep(0.06, 0.28, s)
+        green_orig = hue_bell(h0, 95.0, 48.0) * orig_chroma * (1.0 - warm_light_orig)
+        h += shortest_hue_delta(h, 201.0) * 0.45 * cool_pull
+        h += shortest_hue_delta(h, 197.0) * 0.62 * green_orig
+        s = min(max(s * (1.0 - 0.36 * green_orig + 0.13 * cool_pull), 0.0), 1.0)
+        v = min(max(v * (1.0 - 0.28 * green_orig), 0.0), 1.0)
         if warm_light_orig > 0.001:
-            h += shortest_hue_delta(h, 38.0) * 0.76 * warm_light_orig
-            s = min(max(s * (1.0 + 0.18 * warm_light_orig), 0.0), 1.0)
-            v = min(max(v + 0.18 * warm_light_orig, 0.0), 1.0)
-        skin_keep = 0.58
+            h += shortest_hue_delta(h, 38.0) * 0.78 * warm_light_orig
+            s = min(max(s * (1.0 + 0.20 * warm_light_orig), 0.0), 1.0)
+            v = min(max(v + 0.22 * warm_light_orig, 0.0), 1.0)
+        skin_keep = 0.54
 
     nr, ng, nb = hsv_to_rgb(h, s, v)
 
     if profile == "nocturne_200t":
         orig_luma = 0.2126 * orig_r + 0.7152 * orig_g + 0.0722 * orig_b
-        peak_core = smoothstep(0.80, 0.99, orig_luma)
+        peak_core = smoothstep(0.78, 0.99, orig_luma)
         if peak_core > 0.001:
-            pw = peak_core * 0.74
-            nr = nr * (1.0 - pw) + 0.970 * pw
+            pw = peak_core * 0.82
+            nr = nr * (1.0 - pw) + 0.965 * pw
             ng = ng * (1.0 - pw) + 0.905 * pw
             nb = nb * (1.0 - pw) + 0.785 * pw
 

@@ -4893,9 +4893,35 @@ struct FilmLook {
       ).cropped(to: extent)
     }
 
-    // 3. Halation & Bloom: strictly gated to true specular highlights (> 0.86)
-    //    so daytime skies, sunlit foliage, and pavement stay razor sharp
-    //    instead of getting washed in milky low-res haze.
+    // 3. Halation, Bloom, Grain & Vignette via shared optical pipeline.
+    return applyOpticalEffects(
+      to: output,
+      frameIndex: frameIndex,
+      isVideo: isVideo,
+      includeGrain: true
+    )
+  }
+
+  /// Applies stock or manual-override optical effects (Halation, Pro-Mist Bloom,
+  /// optional 1px Silver-Halide Grain, and Vignette). Shared by Photos, Live
+  /// Metal Preview, and Direct Video Recording so disabling `useStockEffects`
+  /// and zeroing the sliders cleanly disables every optical pass.
+  func applyOpticalEffects(
+    to image: CIImage,
+    frameIndex: Int,
+    isVideo: Bool = false,
+    includeGrain: Bool = true
+  ) -> CIImage {
+    let extent = image.extent
+    guard extent.width > 1, extent.height > 1,
+          extent.width.isFinite, extent.height.isFinite else {
+      return image
+    }
+    let scale = Double(max(extent.width, extent.height)) / 1920.0
+    let p = params
+    let fx = effectScale ?? intensity
+    var output = image
+
     let halation = p.halation * fx
     let bloom = p.bloom * fx
     var glowLayers: [FilmLook.GlowLayer] = []
@@ -4910,12 +4936,13 @@ struct FilmLook {
       )
     }
     if bloom > 0.001 {
+      let isNocturne = (p.hueProfile == "nocturne_200t")
       glowLayers.append(
         FilmLook.GlowLayer(
-          threshold: 0.86,
-          tint: [1.0, 1.0, 1.0],
-          amount: bloom * 0.45,
-          sigma: 22.0 * scale
+          threshold: isNocturne ? 0.76 : 0.86,
+          tint: isNocturne ? [0.96, 0.98, 1.0] : [1.0, 1.0, 1.0],
+          amount: bloom * (isNocturne ? 0.56 : 0.45),
+          sigma: (isNocturne ? 20.0 : 22.0) * scale
         )
       )
     }
@@ -4923,21 +4950,19 @@ struct FilmLook {
       output = FilmLook.glow(over: output, extent: extent, layers: glowLayers)
     }
 
-    // 4. Grain: full-resolution fine monochrome silver-halide grain. Scaled
-    //    lighter on video so temporal HEVC/H.264 compression preserves crisp
-    //    foliage and fine detail instead of burning bitrate on random noise.
-    let grain = p.grain * fx * (isVideo ? 0.42 : 1.0)
-    if grain > 0.001 {
-      output = FilmLook.addGrain(
-        to: output,
-        extent: extent,
-        amount: grain,
-        size: p.grainSize,
-        frameIndex: frameIndex
-      )
+    if includeGrain {
+      let grain = p.grain * fx * (isVideo ? 0.38 : 1.0)
+      if grain > 0.001 {
+        output = FilmLook.addGrain(
+          to: output,
+          extent: extent,
+          amount: grain,
+          size: p.grainSize,
+          frameIndex: frameIndex
+        )
+      }
     }
 
-    // 5. Vignette.
     let vignette = p.vignette * fx
     if vignette > 0.001 {
       output = FilmLook.addVignette(to: output, extent: extent, amount: vignette)
@@ -5594,21 +5619,21 @@ enum FilmEngine {
       skinKeep = 0.68
 
     case "nocturne_200t":
-      // Rich Crisp Cinema Nocturne 200T (v3): full signature 200° Petroleum Cyan-Teal + Warm Champagne
-      // chiaroscuro with smooth 3-channel detail & zero watercolor/haze.
-      let origChroma = smoothstep(0.16, 0.42, s0)
-      let coolPull = hueBell(h, center: 204.0, halfWidth: 92.0) * smoothstep(0.06, 0.30, s)
-      let greenOrig = hueBell(h0, center: 96.0, halfWidth: 44.0) * origChroma * (1.0 - warmLightOrig)
-      h += shortestHueDelta(from: h, to: 201.0) * 0.42 * coolPull
-      h += shortestHueDelta(from: h, to: 192.0) * 0.44 * greenOrig
-      s = min(max(s * (1.0 - 0.26 * greenOrig + 0.08 * coolPull), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.18 * greenOrig), 0.0), 1.0)
+      // Authentic Stadium Rain Nocturne 200T (calibrated to 200.8° Petroleum Cyan-Teal + Warm Champagne Core):
+      // Driven strictly by original chroma `s0` so neutral walls stay 100% smooth without hue seams.
+      let origChroma = smoothstep(0.14, 0.38, s0)
+      let coolPull = hueBell(h, center: 204.0, halfWidth: 95.0) * smoothstep(0.06, 0.28, s)
+      let greenOrig = hueBell(h0, center: 95.0, halfWidth: 48.0) * origChroma * (1.0 - warmLightOrig)
+      h += shortestHueDelta(from: h, to: 201.0) * 0.45 * coolPull
+      h += shortestHueDelta(from: h, to: 197.0) * 0.62 * greenOrig
+      s = min(max(s * (1.0 - 0.36 * greenOrig + 0.13 * coolPull), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.28 * greenOrig), 0.0), 1.0)
       if warmLightOrig > 0.001 {
-        h += shortestHueDelta(from: h, to: 38.0) * 0.76 * warmLightOrig
-        s = min(max(s * (1.0 + 0.18 * warmLightOrig), 0.0), 1.0)
-        v = min(max(v + 0.18 * warmLightOrig, 0.0), 1.0)
+        h += shortestHueDelta(from: h, to: 38.0) * 0.78 * warmLightOrig
+        s = min(max(s * (1.0 + 0.20 * warmLightOrig), 0.0), 1.0)
+        v = min(max(v + 0.22 * warmLightOrig, 0.0), 1.0)
       }
-      skinKeep = 0.58
+      skinKeep = 0.54
 
     default:
       break
@@ -5616,13 +5641,13 @@ enum FilmEngine {
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
 
-    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (warm ivory-gold core, zero green cast).
+    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (warm ivory-champagne floodlight core).
     if profile == "nocturne_200t" {
       let origLuma = 0.2126 * origR + 0.7152 * origG + 0.0722 * origB
-      let peakCore = smoothstep(0.80, 0.99, origLuma)
+      let peakCore = smoothstep(0.78, 0.99, origLuma)
       if peakCore > 0.001 {
-        let pw = peakCore * 0.74
-        nr = nr * (1.0 - pw) + 0.970 * pw
+        let pw = peakCore * 0.82
+        nr = nr * (1.0 - pw) + 0.965 * pw
         ng = ng * (1.0 - pw) + 0.905 * pw
         nb = nb * (1.0 - pw) + 0.785 * pw
       }
@@ -6217,15 +6242,15 @@ enum FilmEngine {
         hueProfile: "metro_teal"
       ),
       "nocturne_200t": FilmStockParams(
-        mix: [0.54, 0.06, -0.01, 0.01, 0.93, 0.06, -0.02, 0.14, 1.16],
-        ev: -0.88,
-        k: [6.4, 6.0, 5.7], pivot: [0.60, 0.54, 0.50],
-        sat: 1.08, hlDesat: 0.44, shDesat: 0.12,
-        shadowTint: [-0.008, 0.005, 0.018], hlTint: [0.105, 0.034, -0.095],
-        black: 0.004, white: 0.975, mono: nil,
-        grain: 0.12, grainSize: 0.58,
-        halation: 0.12, bloom: 0.14,
-        vignette: 0.22, soften: 0.0,
+        mix: [0.48, 0.08, -0.02, 0.02, 0.90, 0.08, -0.02, 0.16, 1.06],
+        ev: -1.16,
+        k: [6.8, 6.3, 5.9], pivot: [0.63, 0.55, 0.50],
+        sat: 1.13, hlDesat: 0.52, shDesat: 0.05,
+        shadowTint: [-0.008, 0.006, 0.018], hlTint: [0.122, 0.046, -0.118],
+        black: 0.004, white: 0.970, mono: nil,
+        grain: 0.14, grainSize: 0.58,
+        halation: 0.14, bloom: 0.26,
+        vignette: 0.24, soften: 0.0,
         hueProfile: "nocturne_200t"
       ),
       "rooftop_cyan": FilmStockParams(
@@ -13404,7 +13429,8 @@ final class NativeCinemaCameraEngine: NSObject,
               look: look,
               matrix: matrix,
               forPreview: false,
-              isVideo: true
+              isVideo: true,
+              frameIndex: Int(fIdx)
             )
           }
           if desq > 1.01 {
@@ -13812,7 +13838,8 @@ final class NativeCinemaCameraEngine: NSObject,
     look: FilmLook?,
     matrix: [Double],
     forPreview: Bool,
-    isVideo: Bool = false
+    isVideo: Bool = false,
+    frameIndex: Int = 0
   ) -> CIImage {
     let extent = ci.extent
     var graded: CIImage
@@ -13838,13 +13865,22 @@ final class NativeCinemaCameraEngine: NSObject,
       if !forPreview && look.shadowDepth > 0.005 {
         graded = FilmEngine.applyShadowDepth(to: graded, strength: look.shadowDepth).cropped(to: extent)
       }
-      // Smooth ACES/AgX Filmic Highlight Roll-Off: always keep a minimum 0.38 knee
-      // on Video (both live preview and recorded file!) so bright indoor ceiling lamps
-      // and white surfaces roll off organically instead of hard-clipping at 255/255.
-      let effectiveRollOff = isVideo ? max(look.filmicRollOff, 0.38) : look.filmicRollOff
+      // Preserve 100% of built-in 3D LUT / imported `.cube` highlight roll-off & warm tints!
+      // Only enforce the automatic 0.38 video highlight knee when shooting plain non-cube video.
+      let effectiveRollOff = (isVideo && !look.usesCube)
+        ? max(look.filmicRollOff, 0.38)
+        : look.filmicRollOff
       if effectiveRollOff > 0.005 {
         graded = FilmEngine.applyFilmicRollOff(to: graded, strength: effectiveRollOff).cropped(to: extent)
       }
+      // Live & Recorded Optical Film Effects (Pro-Mist Bloom, Halation, Vignette, & crisp 1px
+      // recorded grain). Controlled 100% by `useStockEffects` + manual sliders in Control Drawer!
+      graded = look.applyOpticalEffects(
+        to: graded,
+        frameIndex: frameIndex,
+        isVideo: isVideo,
+        includeGrain: !forPreview
+      )
     } else {
       graded = AppDelegate.colorMatrixImage(matrix, to: ci)
       if isVideo {

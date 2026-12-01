@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.4 PRO';
+  static const String appVersion = '3.10.5 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.4 PRO',
+        version: 'v3.10.5 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Efek Optik Film Penuh di Live Preview & Rekam Video (Pro-Mist Bloom, Halation, Vignette, dan Grain 1px Halus): kini 100% WYSIWYG antara kamera live, hasil video, dan foto — serta dapat dimatikan total atau diatur manual lewat switch `Efek Optik Asli Film` di Control Drawer',
+                'Nocturne 200T Master Calibration: mengembalikan karakter autentik render pertama (`ev -1.16`, Petroleum Cyan-Teal 200.8°, Pro-Mist Bloom `0.26`, Vignette `0.24`, Warm Champagne Core) dengan grain 1px tajam tanpa blur dan tanpa double highlight roll-off di video',
+              ]
+            : const [
+                'Full Optical Film Effects in Live Preview & Direct Video Recording (Pro-Mist Bloom, Halation, Vignette & Crisp 1px Grain): 100% WYSIWYG across viewfinder, video, and stills — fully toggleable or customizable via `Authentic Film Stock Effects` in the Control Drawer',
+                'Nocturne 200T Master Calibration: restores the authentic first-render stadium-rain palette (`ev -1.16`, 200.8° Petroleum Cyan-Teal, Pro-Mist Bloom `0.26`, Vignette `0.24`, Warm Champagne Core) with sharp 1px unblurred grain and zero double highlight roll-off in video',
+              ],
+      ),
+      (
+        version: 'v3.10.4 PRO',
+        tag: 'NOCTURNE',
         items: isId
             ? const [
                 'Nocturne 200T v3 (Rich Crisp Cinema): mengembalikan penuh karakter dramatis Petroleum Cyan-Teal 200° + bayangan midnight chiaroscuro (`ev -0.88`, `k 6.4`, `sat 1.08`) & inti lampu Warm Champagne-Gold, sambil tetap menjaga ketajaman 100% bebas cat air (RAW-only chroma clean, `bloom 0.14`, grain 1px tajam `0.58`, micro-acutance `0.14`)',
