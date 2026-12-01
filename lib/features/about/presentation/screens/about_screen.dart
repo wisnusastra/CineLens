@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.2 PRO';
+  static const String appVersion = '3.10.3 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.2 PRO',
+        version: 'v3.10.3 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Kalibrasi Ulang Nocturne 200T v2 (Crisp Cinema): hilangkan efek "cat air" & posterisasi di foto/video malam iPhone dengan menghilangkan red-channel clipping di shadow (`shDesat 0.28`), menyeimbangkan kurva `ev -0.38` & `k 5.8`, serta meredam bloom dari `0.30` → `0.10` + grain tajam 1px (`0.58`)',
+                'Ketajaman Foto Malam HEVC: hentikan double-denoising `applyShadowChromaClean` pada foto HEVC non-RAW (kini khusus Bayer RAW saja) dan tambahkan micro-acutance optik halus (0.14 @ radius 0.50) agar detail aspal, daun, wajah & teks plang malam jauh lebih tajam tanpa halo',
+              ]
+            : const [
+                'Nocturne 200T v2 (Crisp Cinema Re-Calibration): eliminated watercolor/posterization in real iPhone night captures by removing deep-shadow red-channel clipping (`shDesat 0.28`), balancing `ev -0.38` / `k 5.8`, cutting bloom haze (`0.30` → `0.10`), and switching to crisp 1px unblurred grain (`0.58`)',
+                'Night Photo Crispness Fix: restricted `applyShadowChromaClean` (`CINoiseReduction`) strictly to Bayer RAW captures (eliminating double-denoised chroma bleed on HEVC night stills) and added subtle optical micro-acutance (`0.14` @ `0.50px`) for crisp night detail with zero digital halos',
+              ],
+      ),
+      (
+        version: 'v3.10.2 PRO',
+        tag: 'ANTI-FLICKER',
         items: isId
             ? const [
                 'Fix Anti-Flicker Ruangan Gelap (5 Audit Bug): hentikan reset `activeVideoMinFrameDuration` oleh `commitConfiguration()`, matikan Auto Low-Light Boost & Global Tone Mapping iOS, dan kunci FPS konstan penuh setelah session aktif',

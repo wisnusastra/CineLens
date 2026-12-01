@@ -2395,7 +2395,8 @@ final class ExportProgressReporter {
     watermarkStyle: String = "none",
     watermarkTheme: String = "white",
     watermarkText: String = "",
-    watermarkDateStamp: Bool = false
+    watermarkDateStamp: Bool = false,
+    isRaw: Bool = false
   ) -> Data? {
     defer {
       AppDelegate.p3GradingContext.clearCaches()
@@ -2407,10 +2408,13 @@ final class ExportProgressReporter {
       working = FilmEngine.applyAppleLogIDT(to: working)
     }
 
-    // Shadow-Only Chroma Clean: strips faint RAW red/green color speckles
-    // strictly inside dark ink shadows (luma < 0.16) while leaving 100% of
-    // luminance micro-detail and crisp edges completely untouched!
-    working = FilmEngine.applyShadowChromaClean(to: working)
+    // Shadow-Only Chroma Clean: ONLY run on Bayer RAW captures (where sensor
+    // red/green color speckles exist). Never run CINoiseReduction on HEVC/JPEG
+    // night stills that Apple's ISP has already denoised — double-denoising
+    // smears dark edges into watercolor/oil-painting!
+    if isRaw {
+      working = FilmEngine.applyShadowChromaClean(to: working)
+    }
 
     // Portrait Photo Optical Depth-of-Field Bokeh (f/1.4 – f/16):
     // Uses REAL hardware LiDAR / Dual-Cam `AVDepthData` via Apple's native
@@ -2445,6 +2449,20 @@ final class ExportProgressReporter {
         )
       }
       output = graded
+    }
+
+    // Ultra-subtle optical micro-acutance on standard HEVC stills (when user
+    // left acutance at 0) to restore fine micro-texture softened by Apple's
+    // low-light ISP without introducing digital sharpening halos.
+    let userAcutance = effects?.acutance ?? 0.0
+    if !isRaw && userAcutance <= 0.005 {
+      output = output.applyingFilter(
+        "CISharpenLuminance",
+        parameters: [
+          "inputSharpness": CGFloat(0.14),
+          "inputRadius": CGFloat(0.50)
+        ]
+      ).cropped(to: output.extent)
     }
 
     // Optional anamorphic adapter desqueeze (1.33x / 1.55x horizontal stretch).
@@ -5576,21 +5594,21 @@ enum FilmEngine {
       skinKeep = 0.68
 
     case "nocturne_200t":
-      // Low-Key Stadium Rain Nocturne (calibrated to 200.8° Petroleum Cyan-Teal + Warm Champagne Core):
-      // Driven by original chroma `s0` so neutral walls stay 100% smooth without hue seams.
-      let origChroma = smoothstep(0.14, 0.38, s0)
-      let coolPull = hueBell(h, center: 204.0, halfWidth: 95.0) * smoothstep(0.06, 0.28, s)
-      let greenOrig = hueBell(h0, center: 95.0, halfWidth: 48.0) * origChroma * (1.0 - warmLightOrig)
-      h += shortestHueDelta(from: h, to: 201.0) * 0.45 * coolPull
-      h += shortestHueDelta(from: h, to: 198.0) * 0.65 * greenOrig
-      s = min(max(s * (1.0 - 0.38 * greenOrig + 0.14 * coolPull), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.32 * greenOrig), 0.0), 1.0)
+      // Crisp Cinema Nocturne 200T (v2 — zero watercolor/posterization, 200° Petroleum Cyan + Warm Champagne):
+      // Preserves 3-channel micro-detail in dark iPhone night scenes & natural green banners/foliage.
+      let origChroma = smoothstep(0.18, 0.48, s0)
+      let coolPull = hueBell(h, center: 204.0, halfWidth: 86.0) * smoothstep(0.08, 0.34, s)
+      let greenOrig = hueBell(h0, center: 98.0, halfWidth: 40.0) * origChroma * (1.0 - warmLightOrig)
+      h += shortestHueDelta(from: h, to: 201.0) * 0.34 * coolPull
+      h += shortestHueDelta(from: h, to: 182.0) * 0.24 * greenOrig
+      s = min(max(s * (1.0 - 0.18 * greenOrig), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.08 * greenOrig), 0.0), 1.0)
       if warmLightOrig > 0.001 {
-        h += shortestHueDelta(from: h, to: 38.0) * 0.78 * warmLightOrig
-        s = min(max(s * (1.0 + 0.20 * warmLightOrig), 0.0), 1.0)
-        v = min(max(v + 0.22 * warmLightOrig, 0.0), 1.0)
+        h += shortestHueDelta(from: h, to: 38.0) * 0.62 * warmLightOrig
+        s = min(max(s * (1.0 + 0.10 * warmLightOrig), 0.0), 1.0)
+        v = min(max(v + 0.10 * warmLightOrig, 0.0), 1.0)
       }
-      skinKeep = 0.50
+      skinKeep = 0.68
 
     default:
       break
@@ -5598,15 +5616,15 @@ enum FilmEngine {
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
 
-    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (prevents cyan clipped lamp centers).
+    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (keeps lit signs legible & lamp cores warm).
     if profile == "nocturne_200t" {
       let origLuma = 0.2126 * origR + 0.7152 * origG + 0.0722 * origB
-      let peakCore = smoothstep(0.78, 0.99, origLuma)
+      let peakCore = smoothstep(0.84, 0.99, origLuma)
       if peakCore > 0.001 {
-        let pw = peakCore * 0.82
+        let pw = peakCore * 0.62
         nr = nr * (1.0 - pw) + 0.965 * pw
-        ng = ng * (1.0 - pw) + 0.905 * pw
-        nb = nb * (1.0 - pw) + 0.785 * pw
+        ng = ng * (1.0 - pw) + 0.915 * pw
+        nb = nb * (1.0 - pw) + 0.815 * pw
       }
     }
 
@@ -6199,15 +6217,15 @@ enum FilmEngine {
         hueProfile: "metro_teal"
       ),
       "nocturne_200t": FilmStockParams(
-        mix: [0.48, 0.08, -0.02, 0.02, 0.90, 0.08, -0.02, 0.16, 1.06],
-        ev: -1.20,
-        k: [7.2, 6.4, 6.0], pivot: [0.65, 0.56, 0.51],
-        sat: 1.15, hlDesat: 0.56, shDesat: 0.04,
-        shadowTint: [-0.008, 0.006, 0.018], hlTint: [0.125, 0.048, -0.120],
-        black: 0.005, white: 0.968, mono: nil,
-        grain: 0.15, grainSize: 0.72,
-        halation: 0.14, bloom: 0.30,
-        vignette: 0.24, soften: 0.0,
+        mix: [0.72, 0.04, 0.00, 0.00, 0.96, 0.04, -0.01, 0.08, 1.15],
+        ev: -0.38,
+        k: [5.8, 5.7, 5.5], pivot: [0.54, 0.52, 0.50],
+        sat: 0.96, hlDesat: 0.32, shDesat: 0.28,
+        shadowTint: [-0.005, 0.003, 0.009], hlTint: [0.062, 0.026, -0.052],
+        black: 0.003, white: 0.982, mono: nil,
+        grain: 0.11, grainSize: 0.58,
+        halation: 0.10, bloom: 0.10,
+        vignette: 0.18, soften: 0.0,
         hueProfile: "nocturne_200t"
       ),
       "rooftop_cyan": FilmStockParams(
@@ -12825,7 +12843,8 @@ final class NativeCinemaCameraEngine: NSObject,
                 watermarkStyle: watermarkStyle,
                 watermarkTheme: watermarkTheme,
                 watermarkText: watermarkText,
-                watermarkDateStamp: watermarkDateStamp
+                watermarkDateStamp: watermarkDateStamp,
+                isRaw: true
               )
             }
             DispatchQueue.main.async {
@@ -12917,7 +12936,8 @@ final class NativeCinemaCameraEngine: NSObject,
               watermarkStyle: watermarkStyle,
               watermarkTheme: watermarkTheme,
               watermarkText: watermarkText,
-              watermarkDateStamp: watermarkDateStamp
+              watermarkDateStamp: watermarkDateStamp,
+              isRaw: isRawShot
             )
           }
           DispatchQueue.main.async {
