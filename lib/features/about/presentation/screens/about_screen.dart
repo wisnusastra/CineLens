@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.3 PRO';
+  static const String appVersion = '3.10.4 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,19 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.3 PRO',
+        version: 'v3.10.4 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Nocturne 200T v3 (Rich Crisp Cinema): mengembalikan penuh karakter dramatis Petroleum Cyan-Teal 200° + bayangan midnight chiaroscuro (`ev -0.88`, `k 6.4`, `sat 1.08`) & inti lampu Warm Champagne-Gold, sambil tetap menjaga ketajaman 100% bebas cat air (RAW-only chroma clean, `bloom 0.14`, grain 1px tajam `0.58`, micro-acutance `0.14`)',
+              ]
+            : const [
+                'Nocturne 200T v3 (Rich Crisp Cinema): restores the full dramatic 200° Petroleum Cyan-Teal & midnight chiaroscuro character (`ev -0.88`, `k 6.4`, `sat 1.08`) with Warm Champagne-Gold lamp cores while preserving 100% razor-sharp zero-watercolor clarity (RAW-only chroma clean, `bloom 0.14`, crisp 1px grain `0.58`, micro-acutance `0.14`)',
+              ],
+      ),
+      (
+        version: 'v3.10.3 PRO',
+        tag: 'SHARPNESS',
         items: isId
             ? const [
                 'Kalibrasi Ulang Nocturne 200T v2 (Crisp Cinema): hilangkan efek "cat air" & posterisasi di foto/video malam iPhone dengan menghilangkan red-channel clipping di shadow (`shDesat 0.28`), menyeimbangkan kurva `ev -0.38` & `k 5.8`, serta meredam bloom dari `0.30` → `0.10` + grain tajam 1px (`0.58`)',

@@ -5594,21 +5594,21 @@ enum FilmEngine {
       skinKeep = 0.68
 
     case "nocturne_200t":
-      // Crisp Cinema Nocturne 200T (v2 — zero watercolor/posterization, 200° Petroleum Cyan + Warm Champagne):
-      // Preserves 3-channel micro-detail in dark iPhone night scenes & natural green banners/foliage.
-      let origChroma = smoothstep(0.18, 0.48, s0)
-      let coolPull = hueBell(h, center: 204.0, halfWidth: 86.0) * smoothstep(0.08, 0.34, s)
-      let greenOrig = hueBell(h0, center: 98.0, halfWidth: 40.0) * origChroma * (1.0 - warmLightOrig)
-      h += shortestHueDelta(from: h, to: 201.0) * 0.34 * coolPull
-      h += shortestHueDelta(from: h, to: 182.0) * 0.24 * greenOrig
-      s = min(max(s * (1.0 - 0.18 * greenOrig), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.08 * greenOrig), 0.0), 1.0)
+      // Rich Crisp Cinema Nocturne 200T (v3): full signature 200° Petroleum Cyan-Teal + Warm Champagne
+      // chiaroscuro with smooth 3-channel detail & zero watercolor/haze.
+      let origChroma = smoothstep(0.16, 0.42, s0)
+      let coolPull = hueBell(h, center: 204.0, halfWidth: 92.0) * smoothstep(0.06, 0.30, s)
+      let greenOrig = hueBell(h0, center: 96.0, halfWidth: 44.0) * origChroma * (1.0 - warmLightOrig)
+      h += shortestHueDelta(from: h, to: 201.0) * 0.42 * coolPull
+      h += shortestHueDelta(from: h, to: 192.0) * 0.44 * greenOrig
+      s = min(max(s * (1.0 - 0.26 * greenOrig + 0.08 * coolPull), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.18 * greenOrig), 0.0), 1.0)
       if warmLightOrig > 0.001 {
-        h += shortestHueDelta(from: h, to: 38.0) * 0.62 * warmLightOrig
-        s = min(max(s * (1.0 + 0.10 * warmLightOrig), 0.0), 1.0)
-        v = min(max(v + 0.10 * warmLightOrig, 0.0), 1.0)
+        h += shortestHueDelta(from: h, to: 38.0) * 0.76 * warmLightOrig
+        s = min(max(s * (1.0 + 0.18 * warmLightOrig), 0.0), 1.0)
+        v = min(max(v + 0.18 * warmLightOrig, 0.0), 1.0)
       }
-      skinKeep = 0.68
+      skinKeep = 0.58
 
     default:
       break
@@ -5616,15 +5616,15 @@ enum FilmEngine {
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
 
-    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (keeps lit signs legible & lamp cores warm).
+    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (warm ivory-gold core, zero green cast).
     if profile == "nocturne_200t" {
       let origLuma = 0.2126 * origR + 0.7152 * origG + 0.0722 * origB
-      let peakCore = smoothstep(0.84, 0.99, origLuma)
+      let peakCore = smoothstep(0.80, 0.99, origLuma)
       if peakCore > 0.001 {
-        let pw = peakCore * 0.62
-        nr = nr * (1.0 - pw) + 0.965 * pw
-        ng = ng * (1.0 - pw) + 0.915 * pw
-        nb = nb * (1.0 - pw) + 0.815 * pw
+        let pw = peakCore * 0.74
+        nr = nr * (1.0 - pw) + 0.970 * pw
+        ng = ng * (1.0 - pw) + 0.905 * pw
+        nb = nb * (1.0 - pw) + 0.785 * pw
       }
     }
 
@@ -6217,15 +6217,15 @@ enum FilmEngine {
         hueProfile: "metro_teal"
       ),
       "nocturne_200t": FilmStockParams(
-        mix: [0.72, 0.04, 0.00, 0.00, 0.96, 0.04, -0.01, 0.08, 1.15],
-        ev: -0.38,
-        k: [5.8, 5.7, 5.5], pivot: [0.54, 0.52, 0.50],
-        sat: 0.96, hlDesat: 0.32, shDesat: 0.28,
-        shadowTint: [-0.005, 0.003, 0.009], hlTint: [0.062, 0.026, -0.052],
-        black: 0.003, white: 0.982, mono: nil,
-        grain: 0.11, grainSize: 0.58,
-        halation: 0.10, bloom: 0.10,
-        vignette: 0.18, soften: 0.0,
+        mix: [0.54, 0.06, -0.01, 0.01, 0.93, 0.06, -0.02, 0.14, 1.16],
+        ev: -0.88,
+        k: [6.4, 6.0, 5.7], pivot: [0.60, 0.54, 0.50],
+        sat: 1.08, hlDesat: 0.44, shDesat: 0.12,
+        shadowTint: [-0.008, 0.005, 0.018], hlTint: [0.105, 0.034, -0.095],
+        black: 0.004, white: 0.975, mono: nil,
+        grain: 0.12, grainSize: 0.58,
+        halation: 0.12, bloom: 0.14,
+        vignette: 0.22, soften: 0.0,
         hueProfile: "nocturne_200t"
       ),
       "rooftop_cyan": FilmStockParams(
