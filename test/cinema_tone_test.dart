@@ -193,6 +193,7 @@ void main() {
         containsAll(<String>[
           'teal_orange',
           'metro_teal',
+          'nocturne_200t',
           'rooftop_cyan',
           'nordic_ice',
           'tokyo_petrol',

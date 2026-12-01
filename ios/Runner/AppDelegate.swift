@@ -5575,11 +5575,40 @@ enum FilmEngine {
       s = min(max(s * (1.0 + 0.24 * blueZone - 0.32 * yellowZone), 0.0), 1.0)
       skinKeep = 0.68
 
+    case "nocturne_200t":
+      // Low-Key Stadium Rain Nocturne (calibrated to 200.8° Petroleum Cyan-Teal + Warm Champagne Core):
+      // Driven by original chroma `s0` so neutral walls stay 100% smooth without hue seams.
+      let origChroma = smoothstep(0.14, 0.38, s0)
+      let coolPull = hueBell(h, center: 204.0, halfWidth: 95.0) * smoothstep(0.06, 0.28, s)
+      let greenOrig = hueBell(h0, center: 95.0, halfWidth: 48.0) * origChroma * (1.0 - warmLightOrig)
+      h += shortestHueDelta(from: h, to: 201.0) * 0.45 * coolPull
+      h += shortestHueDelta(from: h, to: 198.0) * 0.65 * greenOrig
+      s = min(max(s * (1.0 - 0.38 * greenOrig + 0.14 * coolPull), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.32 * greenOrig), 0.0), 1.0)
+      if warmLightOrig > 0.001 {
+        h += shortestHueDelta(from: h, to: 38.0) * 0.78 * warmLightOrig
+        s = min(max(s * (1.0 + 0.20 * warmLightOrig), 0.0), 1.0)
+        v = min(max(v + 0.22 * warmLightOrig, 0.0), 1.0)
+      }
+      skinKeep = 0.50
+
     default:
       break
     }
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
+
+    // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (prevents cyan clipped lamp centers).
+    if profile == "nocturne_200t" {
+      let origLuma = 0.2126 * origR + 0.7152 * origG + 0.0722 * origB
+      let peakCore = smoothstep(0.78, 0.99, origLuma)
+      if peakCore > 0.001 {
+        let pw = peakCore * 0.82
+        nr = nr * (1.0 - pw) + 0.965 * pw
+        ng = ng * (1.0 - pw) + 0.905 * pw
+        nb = nb * (1.0 - pw) + 0.785 * pw
+      }
+    }
 
     // Smart Skin-Tone Recovery: gently restores original human skin toward clean
     // natural peach (removing excess indoor tungsten orange AND preventing blue cast!)
@@ -6168,6 +6197,18 @@ enum FilmEngine {
         halation: 0.34, bloom: 0.08,
         vignette: 0.20, soften: 0.0,
         hueProfile: "metro_teal"
+      ),
+      "nocturne_200t": FilmStockParams(
+        mix: [0.48, 0.08, -0.02, 0.02, 0.90, 0.08, -0.02, 0.16, 1.06],
+        ev: -1.20,
+        k: [7.2, 6.4, 6.0], pivot: [0.65, 0.56, 0.51],
+        sat: 1.15, hlDesat: 0.56, shDesat: 0.04,
+        shadowTint: [-0.008, 0.006, 0.018], hlTint: [0.125, 0.048, -0.120],
+        black: 0.005, white: 0.968, mono: nil,
+        grain: 0.15, grainSize: 0.72,
+        halation: 0.14, bloom: 0.30,
+        vignette: 0.24, soften: 0.0,
+        hueProfile: "nocturne_200t"
       ),
       "rooftop_cyan": FilmStockParams(
         mix: [0.76, 0.00, 0.01, -0.01, 1.02, 0.02, 0.00, 0.06, 1.28],

@@ -38,6 +38,7 @@ STOCK_META = {
     "cinelens_flat":          ("01_Hollywood_Cinema", "09_CineLens_Flat_Log",        "CineLens Flat Profile"),
     # 02_Night_Urban_Cool
     "metro_teal":             ("02_Night_Urban_Cool", "01_Metro_Teal_Night",         "Metro Teal Night"),
+    "nocturne_200t":          ("02_Night_Urban_Cool", "07_Nocturne_200T_Rain",       "Nocturne 200T Rain"),
     "rooftop_cyan":           ("02_Night_Urban_Cool", "02_Blue_Hour_Rooftop",        "Blue Hour Rooftop"),
     "tokyo_petrol":           ("02_Night_Urban_Cool", "03_Tokyo_Petrol_500T",        "Tokyo Petrol 500T"),
     "cinestill_800t":         ("02_Night_Urban_Cool", "04_CineStill_800T_Night",     "CineStill 800T"),
@@ -207,8 +208,30 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
         h += shortest_hue_delta(h, 208.0) * 0.42 * blue_zone * chroma_mask
         s = min(max(s * (1.0 + 0.24 * blue_zone - 0.32 * yellow_zone), 0.0), 1.0)
         skin_keep = 0.68
+    elif profile == "nocturne_200t":
+        orig_chroma = smoothstep(0.14, 0.38, s0)
+        cool_pull = hue_bell(h, 204.0, 95.0) * smoothstep(0.06, 0.28, s)
+        green_orig = hue_bell(h0, 95.0, 48.0) * orig_chroma * (1.0 - warm_light_orig)
+        h += shortest_hue_delta(h, 201.0) * 0.45 * cool_pull
+        h += shortest_hue_delta(h, 198.0) * 0.65 * green_orig
+        s = min(max(s * (1.0 - 0.38 * green_orig + 0.14 * cool_pull), 0.0), 1.0)
+        v = min(max(v * (1.0 - 0.32 * green_orig), 0.0), 1.0)
+        if warm_light_orig > 0.001:
+            h += shortest_hue_delta(h, 38.0) * 0.78 * warm_light_orig
+            s = min(max(s * (1.0 + 0.20 * warm_light_orig), 0.0), 1.0)
+            v = min(max(v + 0.22 * warm_light_orig, 0.0), 1.0)
+        skin_keep = 0.50
 
     nr, ng, nb = hsv_to_rgb(h, s, v)
+
+    if profile == "nocturne_200t":
+        orig_luma = 0.2126 * orig_r + 0.7152 * orig_g + 0.0722 * orig_b
+        peak_core = smoothstep(0.78, 0.99, orig_luma)
+        if peak_core > 0.001:
+            pw = peak_core * 0.82
+            nr = nr * (1.0 - pw) + 0.965 * pw
+            ng = ng * (1.0 - pw) + 0.905 * pw
+            nb = nb * (1.0 - pw) + 0.785 * pw
 
     if skin_keep > 0.0 and skin_orig > 0.001:
         sk_r0 = min(max(s_curve(orig_r * 0.98, 5.5, 0.51), 0.0), 1.0)

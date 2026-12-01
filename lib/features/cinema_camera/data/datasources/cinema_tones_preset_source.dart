@@ -136,6 +136,19 @@ class CinemaTonesPresetSource {
         ],
       ),
       CinemaTone(
+        id: 'nocturne_200t',
+        name: 'Nocturne 200T',
+        filmReference: 'Stadium Rain · Cyan 200°',
+        description: 'Low-key midnight-obsidian shadows, volumetric cyan 200° mist & champagne lamp core',
+        accentColorHex: 0xFF0A6C82,
+        matrix: <double>[
+          0.46, 0.06, -0.02, 0.0, -22.0,
+          0.02, 0.78, 0.06, 0.0, -14.0,
+          -0.02, 0.14, 0.96, 0.0, -6.0,
+          0.0, 0.0, 0.0, 1.0, 0.0,
+        ],
+      ),
+      CinemaTone(
         id: 'rooftop_cyan',
         name: 'Blue Hour Rooftop',
         filmReference: 'Twilight Sapphire · Ivory Skin',

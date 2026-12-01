@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.0 PRO';
+  static const String appVersion = '3.10.1 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.0 PRO',
+        version: 'v3.10.1 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Film Stock Baru — Nocturne 200T (Stadium Rain · Cyan 200°): kalibrasi low-key chiaroscuro malam dengan bayangan midnight-obsidian pekat, kabut/hujan Petroleum Cyan 200.8°, inti lampu Warm Champagne-Ivory, bloom Pro-Mist 1/4 & proteksi warna kulit alami',
+                'Sekarang tersedia 34 built-in Film Stock 33×33×33 3D LUT asli di kamera & Gallery Editor',
+              ]
+            : const [
+                'New Built-in Film Stock — Nocturne 200T (Stadium Rain · Cyan 200°): calibrated low-key night chiaroscuro with midnight-obsidian shadows, 200.8° Petroleum Cyan mist/rain, Warm Champagne lamp core, Pro-Mist bloom & skin-tone protection',
+                'Now featuring 34 built-in 33×33×33 3D LUT film stocks across Camera & Gallery Editor',
+              ],
+      ),
+      (
+        version: 'v3.10.0 PRO',
+        tag: 'FOUNDER',
         items: isId
             ? const [
                 'Sistem Lisensi Offline & Crowdfunding Founder Pass (lynk.id/wisnu135): aktivasi instan dengan License Key (`CINE-FNDR-...` / `CINE-PROX-...`) tanpa butuh server atau internet',
