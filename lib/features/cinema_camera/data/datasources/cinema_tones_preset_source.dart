@@ -112,13 +112,13 @@ class CinemaTonesPresetSource {
       CinemaTone(
         id: 'teal_orange',
         name: 'Orange & Teal',
-        filmReference: 'Cinema Dual-Tone · Natural Skin',
-        description: 'Deep petrol-teal shadows, clean peach skin & golden accents',
+        filmReference: 'Filmic 2383 Soft · D60 Cream',
+        description: 'Silky matte blacks, warm D60 ivory highlights, soft verdigris-teal & terracotta',
         accentColorHex: 0xFF008083,
         matrix: <double>[
-          0.98, -0.02, 0.0, 0.0, -16.0,
-          -0.02, 1.08, 0.01, 0.0, -4.0,
-          -0.03, 0.06, 1.18, 0.0, 8.0,
+          0.95, 0.03, -0.02, 0.0, 6.0,
+          -0.01, 1.01, 0.02, 0.0, 10.0,
+          -0.04, 0.08, 1.04, 0.0, 8.0,
           0.0, 0.0, 0.0, 1.0, 0.0,
         ],
       ),

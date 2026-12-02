@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.5 PRO';
+  static const String appVersion = '3.10.6 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,19 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.5 PRO',
+        version: 'v3.10.6 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Rombak Total Film Stock Orange & Teal (Filmic Kodak 2383 Soft D60): hitam matte lembut (`black 0.044`, 0% red-channel clipping anti-cat air), highlight krem hangat D60 (`hlDesat 0.42`), pemisahan halus Verdigris-Teal 189° vs Terracotta-Amber 28°, dedaunan olive-pinus gelap, kulit natural hangat (`skinKeep 0.68`), Pro-Mist 1/4 warm bloom (`0.16`), halation (`0.22`), dan grain 1px tajam (`0.56`)',
+              ]
+            : const [
+                'Rebuilt Orange & Teal Film Stock (Filmic Kodak 2383 Soft D60): silky lifted matte blacks (`0.044`, 0% red-channel clipping / zero watercolor), warm D60 ivory highlight roll-off (`hlDesat 0.42`), smooth Verdigris-Teal 189° vs Terracotta-Amber 28° separation, deep olive-pine foliage, natural golden-peach skin (`0.68`), warm Pro-Mist bloom (`0.16`), film halation (`0.22`) & sharp 1px grain (`0.56`)',
+              ],
+      ),
+      (
+        version: 'v3.10.5 PRO',
+        tag: 'OPTICS',
         items: isId
             ? const [
                 'Efek Optik Film Penuh di Live Preview & Rekam Video (Pro-Mist Bloom, Halation, Vignette, dan Grain 1px Halus): kini 100% WYSIWYG antara kamera live, hasil video, dan foto — serta dapat dimatikan total atau diatur manual lewat switch `Efek Optik Asli Film` di Control Drawer',

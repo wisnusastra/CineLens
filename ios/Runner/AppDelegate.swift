@@ -4937,12 +4937,13 @@ struct FilmLook {
     }
     if bloom > 0.001 {
       let isNocturne = (p.hueProfile == "nocturne_200t")
+      let isFilmicOT = (p.hueProfile == "teal_orange")
       glowLayers.append(
         FilmLook.GlowLayer(
-          threshold: isNocturne ? 0.76 : 0.86,
-          tint: isNocturne ? [0.96, 0.98, 1.0] : [1.0, 1.0, 1.0],
-          amount: bloom * (isNocturne ? 0.56 : 0.45),
-          sigma: (isNocturne ? 20.0 : 22.0) * scale
+          threshold: isNocturne ? 0.76 : (isFilmicOT ? 0.83 : 0.86),
+          tint: isNocturne ? [0.96, 0.98, 1.0] : (isFilmicOT ? [1.0, 0.97, 0.91] : [1.0, 1.0, 1.0]),
+          amount: bloom * (isNocturne ? 0.56 : (isFilmicOT ? 0.50 : 0.45)),
+          sigma: (isNocturne ? 20.0 : (isFilmicOT ? 18.0 : 22.0)) * scale
         )
       )
     }
@@ -5562,15 +5563,20 @@ enum FilmEngine {
 
     switch profile {
     case "teal_orange":
-      // Hollywood Orange & Teal (#FD5901/#F78104/#FAAB36 vs #249EA0/#008083/#005F60)
-      // with full original-RGB skin recovery so skin stays clean peach, never carrot-orange!
-      let tealZone = hueBell(h, center: 190.0, halfWidth: 95.0)
-      let greenZone = hueBell(h, center: 118.0, halfWidth: 52.0)
-      let warmAccent = hueBell(h, center: 28.0, halfWidth: 44.0) * (1.0 - 0.80 * skinOrig)
-      h += shortestHueDelta(from: h, to: 183.0) * (0.68 * tealZone + 0.58 * greenZone) * chromaMask
-      h += shortestHueDelta(from: h, to: 26.0 + 10.0 * hlMask) * (0.55 * warmAccent + 0.45 * warmLightOrig) * chromaMask
-      s = min(max(s * (1.0 + 0.30 * (tealZone + greenZone * 0.6) + 0.28 * (warmAccent + warmLightOrig)), 0.0), 1.0)
-      skinKeep = 0.65
+      // Filmic Kodak 2383 D60 Soft Orange & Teal (v3.10.6):
+      // Driven by original chroma `s0` (zero blotches/watercolor!), pulling cool blues to
+      // silky Verdigris-Teal (189°), greens to deep olive-pine (148°), and warm wood/amber
+      // to rich terracotta (25°–32°) while protecting creamy golden-peach skin tones.
+      let origChroma = smoothstep(0.08, 0.30, s0)
+      let coolZone = hueBell(h0, center: 208.0, halfWidth: 82.0) * origChroma
+      let greenZone = hueBell(h0, center: 110.0, halfWidth: 46.0) * origChroma * (1.0 - warmLightOrig)
+      let warmAccent = hueBell(h0, center: 32.0, halfWidth: 40.0) * origChroma * (1.0 - 0.72 * skinOrig)
+      h += shortestHueDelta(from: h, to: 189.0) * 0.66 * coolZone
+      h += shortestHueDelta(from: h, to: 148.0) * 0.44 * greenZone
+      h += shortestHueDelta(from: h, to: 25.0 + 7.0 * hlMask) * (0.50 * warmAccent + 0.44 * warmLightOrig)
+      s = min(max(s * (1.0 + 0.14 * coolZone + 0.18 * (warmAccent + warmLightOrig) - 0.28 * greenZone), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.06 * coolZone - 0.17 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
+      skinKeep = 0.68
 
     case "metro_teal":
       // Electric Cyber-Petrol Night (calibrated to User Cool Helmet video & Ref #1):
@@ -6218,15 +6224,15 @@ enum FilmEngine {
         vignette: 0.2, soften: 0.12
       ),
       "teal_orange": FilmStockParams(
-        mix: [0.91, -0.02, 0.00, -0.02, 1.02, 0.01, -0.03, 0.06, 1.13],
-        ev: -0.03,
-        k: [5.9, 5.8, 5.7], pivot: [0.51, 0.51, 0.51],
-        sat: 1.05, hlDesat: 0.14, shDesat: 0.05,
-        shadowTint: [-0.068, 0.028, 0.042], hlTint: [0.018, 0.004, -0.012],
-        black: 0.004, white: 0.985, mono: nil,
-        grain: 0.12, grainSize: 0.65,
-        halation: 0.24, bloom: 0.06,
-        vignette: 0.18, soften: 0.0,
+        mix: [0.92, 0.03, -0.02, -0.01, 1.01, 0.02, -0.04, 0.08, 1.08],
+        ev: -0.08,
+        k: [5.8, 5.6, 5.4], pivot: [0.52, 0.51, 0.50],
+        sat: 1.02, hlDesat: 0.42, shDesat: 0.16,
+        shadowTint: [-0.028, 0.014, 0.020], hlTint: [0.060, 0.028, -0.064],
+        black: 0.044, white: 0.966, mono: nil,
+        grain: 0.12, grainSize: 0.56,
+        halation: 0.22, bloom: 0.16,
+        vignette: 0.16, soften: 0.0,
         hueProfile: "teal_orange"
       ),
       "metro_teal": FilmStockParams(

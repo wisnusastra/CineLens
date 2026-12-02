@@ -167,13 +167,16 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
     skin_keep = 0.0
 
     if profile == "teal_orange":
-        teal_zone = hue_bell(h, 190.0, 95.0)
-        green_zone = hue_bell(h, 118.0, 52.0)
-        warm_accent = hue_bell(h, 28.0, 44.0) * (1.0 - 0.80 * skin_orig)
-        h += shortest_hue_delta(h, 183.0) * (0.68 * teal_zone + 0.58 * green_zone) * chroma_mask
-        h += shortest_hue_delta(h, 26.0 + 10.0 * hl_mask) * (0.55 * warm_accent + 0.45 * warm_light_orig) * chroma_mask
-        s = min(max(s * (1.0 + 0.30 * (teal_zone + green_zone * 0.6) + 0.28 * (warm_accent + warm_light_orig)), 0.0), 1.0)
-        skin_keep = 0.65
+        orig_chroma = smoothstep(0.08, 0.30, s0)
+        cool_zone = hue_bell(h0, 208.0, 82.0) * orig_chroma
+        green_zone = hue_bell(h0, 110.0, 46.0) * orig_chroma * (1.0 - warm_light_orig)
+        warm_accent = hue_bell(h0, 32.0, 40.0) * orig_chroma * (1.0 - 0.72 * skin_orig)
+        h += shortest_hue_delta(h, 189.0) * 0.66 * cool_zone
+        h += shortest_hue_delta(h, 148.0) * 0.44 * green_zone
+        h += shortest_hue_delta(h, 25.0 + 7.0 * hl_mask) * (0.50 * warm_accent + 0.44 * warm_light_orig)
+        s = min(max(s * (1.0 + 0.14 * cool_zone + 0.18 * (warm_accent + warm_light_orig) - 0.28 * green_zone), 0.0), 1.0)
+        v = min(max(v * (1.0 - 0.06 * cool_zone - 0.17 * green_zone - 0.04 * warm_accent), 0.0), 1.0)
+        skin_keep = 0.68
     elif profile == "metro_teal":
         cool_zone = hue_bell(h, 195.0, 108.0)
         h += shortest_hue_delta(h, 186.0) * 0.72 * cool_zone * chroma_mask
