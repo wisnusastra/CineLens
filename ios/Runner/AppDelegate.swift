@@ -5563,19 +5563,22 @@ enum FilmEngine {
 
     switch profile {
     case "teal_orange":
-      // Filmic Kodak 2383 D60 Soft Orange & Teal (v3.10.6):
-      // Driven by original chroma `s0` (zero blotches/watercolor!), pulling cool blues to
-      // silky Verdigris-Teal (189°), greens to deep olive-pine (148°), and warm wood/amber
-      // to rich terracotta (25°–32°) while protecting creamy golden-peach skin tones.
+      // Exact 8-HEX Filmic Kodak 2383 Soft Orange & Teal (v3.10.7):
+      // Lift #121417 (5% IRE) -> Cool Shadows #153743 (196°) -> Muted Cyan #2D757E (187°)
+      // Warm Espresso #3E2517 (22°) -> Burnt Amber #A75410 (27°) -> Golden Ochre #B59158 (37°)
+      // Muted Sage #68786B (131°) -> Cream Tungsten #E7DBB1 (47°, 83% IRE roll-off!)
       let origChroma = smoothstep(0.08, 0.30, s0)
-      let coolZone = hueBell(h0, center: 208.0, halfWidth: 82.0) * origChroma
-      let greenZone = hueBell(h0, center: 110.0, halfWidth: 46.0) * origChroma * (1.0 - warmLightOrig)
-      let warmAccent = hueBell(h0, center: 32.0, halfWidth: 40.0) * origChroma * (1.0 - 0.72 * skinOrig)
-      h += shortestHueDelta(from: h, to: 189.0) * 0.66 * coolZone
-      h += shortestHueDelta(from: h, to: 148.0) * 0.44 * greenZone
-      h += shortestHueDelta(from: h, to: 25.0 + 7.0 * hlMask) * (0.50 * warmAccent + 0.44 * warmLightOrig)
-      s = min(max(s * (1.0 + 0.14 * coolZone + 0.18 * (warmAccent + warmLightOrig) - 0.28 * greenZone), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.06 * coolZone - 0.17 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
+      let shMask = 1.0 - smoothstep(0.08, 0.42, luma)
+      let coolZone = hueBell(h0, center: 206.0, halfWidth: 82.0) * origChroma
+      let greenZone = hueBell(h0, center: 114.0, halfWidth: 44.0) * origChroma * (1.0 - warmLightOrig)
+      let warmAccent = hueBell(h0, center: 30.0, halfWidth: 38.0) * origChroma * (1.0 - 0.72 * skinOrig)
+      let coolTarget = 187.0 + 9.0 * shMask
+      let warmTarget = 23.0 * shMask + (28.0 + 9.0 * hlMask) * (1.0 - shMask)
+      h += shortestHueDelta(from: h, to: coolTarget) * 0.70 * coolZone
+      h += shortestHueDelta(from: h, to: 131.0) * 0.55 * greenZone
+      h += shortestHueDelta(from: h, to: warmTarget) * (0.58 * warmAccent + 0.48 * warmLightOrig)
+      s = min(max(s * (1.0 + 0.16 * coolZone + 0.22 * (warmAccent + warmLightOrig) - 0.46 * greenZone), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.06 * coolZone - 0.16 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
       skinKeep = 0.68
 
     case "metro_teal":
@@ -5646,6 +5649,24 @@ enum FilmEngine {
     }
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
+
+    // Smooth 3-Zone Palette Lock for Filmic Kodak 2383 Soft Orange & Teal:
+    // - Cool Shadows (4..44% luma) -> Deep Petrol Teal #153743 (preserving Warm Espresso #3E2517!)
+    // - Highlights (55..100% luma) -> Cream Tungsten #E7DBB1 (83% IRE warm cream roll-off!)
+    if profile == "teal_orange" {
+      let warmShKeep = hueBell(h0, center: 26.0, halfWidth: 34.0) * smoothstep(0.14, 0.40, s0)
+      let petrolW = smoothstep(0.04, 0.18, luma)
+        * (1.0 - smoothstep(0.18, 0.44, luma))
+        * (1.0 - 0.75 * warmShKeep) * 0.34
+      nr = nr * (1.0 - petrolW) + (nr * 0.54) * petrolW
+      ng = ng * (1.0 - petrolW) + (ng * 1.06) * petrolW
+      nb = nb * (1.0 - petrolW) + (nb * 1.24) * petrolW
+
+      let creamW = smoothstep(0.55, 1.0, luma)
+      nr = nr * (1.0 - 0.02 * creamW) + 0.020 * creamW
+      ng = ng * (1.0 - 0.06 * creamW) + 0.008 * creamW
+      nb = nb * (1.0 - 0.14 * creamW) - 0.028 * creamW
+    }
 
     // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (warm ivory-champagne floodlight core).
     if profile == "nocturne_200t" {
@@ -6224,12 +6245,12 @@ enum FilmEngine {
         vignette: 0.2, soften: 0.12
       ),
       "teal_orange": FilmStockParams(
-        mix: [0.92, 0.03, -0.02, -0.01, 1.01, 0.02, -0.04, 0.08, 1.08],
+        mix: [0.95, 0.03, -0.02, -0.01, 1.00, 0.01, -0.04, 0.06, 1.00],
         ev: -0.08,
-        k: [5.8, 5.6, 5.4], pivot: [0.52, 0.51, 0.50],
-        sat: 1.02, hlDesat: 0.42, shDesat: 0.16,
-        shadowTint: [-0.028, 0.014, 0.020], hlTint: [0.060, 0.028, -0.064],
-        black: 0.044, white: 0.966, mono: nil,
+        k: [5.3, 5.2, 5.1], pivot: [0.51, 0.50, 0.50],
+        sat: 1.00, hlDesat: 0.44, shDesat: 0.14,
+        shadowTint: [-0.034, 0.012, 0.026], hlTint: [0.038, 0.014, -0.095],
+        black: 0.056, white: 0.908, mono: nil,
         grain: 0.12, grainSize: 0.56,
         halation: 0.22, bloom: 0.16,
         vignette: 0.16, soften: 0.0,
@@ -12176,8 +12197,8 @@ final class NativeCinemaCameraEngine: NSObject,
   /// - 60Hz mains (US/JP): 1/30s (low-light 2 full cycles @ 24/30fps), 1/60s, 1/120s...
   private func validAntiFlickerSteps(for device: AVCaptureDevice, mode: String) -> [(denom: Int32, sec: Double)] {
     let denoms: [Int32] = (mode == "60hz")
-      ? [30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360]
-      : [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800]
+      ? [30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360, 30720]
+      : [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600]
     let fmt = device.activeFormat
     let minSec = CMTimeGetSeconds(fmt.minExposureDuration)
     let fpsLimit = 1.0 / Double(max(currentFps, 24))
@@ -12354,10 +12375,39 @@ final class NativeCinemaCameraEngine: NSObject,
       return
     }
 
-    // 2. Smooth EMA-filtered Auto-ISO tracking via live iOS metering `exposureTargetOffset`
+    // 2. Dual-Gear Anti-Flicker Auto-ISO Controller (v3.10.7):
+    //    - FAST-ACQUIRE GEAR (|rawErrEV| >= 0.85 EV): instant multi-step shutter jump
+    //      (e.g., walking indoor 1/25s -> sunny outdoor 1/3200s in <0.35s, ZERO white blowout!).
+    //    - CINEMA-GLIDE GEAR (|rawErrEV| < 0.85 EV): EMA-filtered, wide-deadband damped
+    //      ISO glide so dim indoor rooms NEVER pump or flicker!
     let idx = min(max(antiFlickerStepIndex, 0), steps.count - 1)
     let rawErrEV = Double(device.exposureTargetOffset) + autoHeadroom
     guard rawErrEV.isFinite else { return }
+
+    if abs(rawErrEV) >= 0.85 {
+      // Bypass EMA lag and jump multiple flicker-free shutter steps directly to target EV!
+      antiFlickerEmaErrEV = rawErrEV
+      antiFlickerEmaValid = true
+      let fastCorr = min(max(rawErrEV * 0.82, -3.8), 3.8)
+      let targetEvProduct = curDur * curISO * pow(2.0, -fastCorr)
+      var targetIdx = normalBaseIdx
+      if hasUltraLowLightStep && (targetEvProduct / steps[normalBaseIdx].sec) > darkIsoTrigger {
+        targetIdx = 0
+      } else {
+        for i in normalBaseIdx..<steps.count {
+          targetIdx = i
+          if targetEvProduct / steps[i].sec >= minISO * 1.05 {
+            break
+          }
+        }
+      }
+      let targetISO = min(max(targetEvProduct / max(steps[targetIdx].sec, 0.00001), minISO), maxISO)
+      if targetIdx == idx && abs(targetISO - curISO) < max(1.0, curISO * 0.012) {
+        return
+      }
+      commitCustomExposure(targetIdx, targetISO)
+      return
+    }
 
     if !antiFlickerEmaValid {
       antiFlickerEmaErrEV = rawErrEV

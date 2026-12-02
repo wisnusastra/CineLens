@@ -168,14 +168,17 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
 
     if profile == "teal_orange":
         orig_chroma = smoothstep(0.08, 0.30, s0)
-        cool_zone = hue_bell(h0, 208.0, 82.0) * orig_chroma
-        green_zone = hue_bell(h0, 110.0, 46.0) * orig_chroma * (1.0 - warm_light_orig)
-        warm_accent = hue_bell(h0, 32.0, 40.0) * orig_chroma * (1.0 - 0.72 * skin_orig)
-        h += shortest_hue_delta(h, 189.0) * 0.66 * cool_zone
-        h += shortest_hue_delta(h, 148.0) * 0.44 * green_zone
-        h += shortest_hue_delta(h, 25.0 + 7.0 * hl_mask) * (0.50 * warm_accent + 0.44 * warm_light_orig)
-        s = min(max(s * (1.0 + 0.14 * cool_zone + 0.18 * (warm_accent + warm_light_orig) - 0.28 * green_zone), 0.0), 1.0)
-        v = min(max(v * (1.0 - 0.06 * cool_zone - 0.17 * green_zone - 0.04 * warm_accent), 0.0), 1.0)
+        sh_mask = 1.0 - smoothstep(0.08, 0.42, luma)
+        cool_zone = hue_bell(h0, 206.0, 82.0) * orig_chroma
+        green_zone = hue_bell(h0, 114.0, 44.0) * orig_chroma * (1.0 - warm_light_orig)
+        warm_accent = hue_bell(h0, 30.0, 38.0) * orig_chroma * (1.0 - 0.72 * skin_orig)
+        cool_target = 187.0 + 9.0 * sh_mask
+        warm_target = 23.0 * sh_mask + (28.0 + 9.0 * hl_mask) * (1.0 - sh_mask)
+        h += shortest_hue_delta(h, cool_target) * 0.70 * cool_zone
+        h += shortest_hue_delta(h, 131.0) * 0.55 * green_zone
+        h += shortest_hue_delta(h, warm_target) * (0.58 * warm_accent + 0.48 * warm_light_orig)
+        s = min(max(s * (1.0 + 0.16 * cool_zone + 0.22 * (warm_accent + warm_light_orig) - 0.46 * green_zone), 0.0), 1.0)
+        v = min(max(v * (1.0 - 0.06 * cool_zone - 0.16 * green_zone - 0.04 * warm_accent), 0.0), 1.0)
         skin_keep = 0.68
     elif profile == "metro_teal":
         cool_zone = hue_bell(h, 195.0, 108.0)
@@ -226,6 +229,17 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
         skin_keep = 0.54
 
     nr, ng, nb = hsv_to_rgb(h, s, v)
+
+    if profile == "teal_orange":
+        warm_sh_keep = hue_bell(h0, 26.0, 34.0) * smoothstep(0.14, 0.40, s0)
+        petrol_w = smoothstep(0.04, 0.18, luma) * (1.0 - smoothstep(0.18, 0.44, luma)) * (1.0 - 0.75 * warm_sh_keep) * 0.34
+        nr = nr * (1.0 - petrol_w) + (nr * 0.54) * petrol_w
+        ng = ng * (1.0 - petrol_w) + (ng * 1.06) * petrol_w
+        nb = nb * (1.0 - petrol_w) + (nb * 1.24) * petrol_w
+        cream_w = smoothstep(0.55, 1.0, luma)
+        nr = nr * (1.0 - 0.02 * cream_w) + 0.020 * cream_w
+        ng = ng * (1.0 - 0.06 * cream_w) + 0.008 * cream_w
+        nb = nb * (1.0 - 0.14 * cream_w) - 0.028 * cream_w
 
     if profile == "nocturne_200t":
         orig_luma = 0.2126 * orig_r + 0.7152 * orig_g + 0.0722 * orig_b

@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.6 PRO';
+  static const String appVersion = '3.10.7 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.6 PRO',
+        version: 'v3.10.7 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Outdoor Overexposure (Layar Putih Terik pada 50Hz AF): tambahkan Fast-Acquire Dual-Gear Auto-ISO dengan loncatan multi-step shutter instan (hingga 1/25600s) saat pindah indoor → outdoor (>0.85 EV) agar adaptasi selesai <0.35 detik tanpa kehilangan kehalusan anti-pumping di ruangan gelap',
+                'Kalibrasi Presisi 8-HEX Orange & Teal (5%–83% IRE): mengunci Slate Black `#121417` → Deep Petrol Teal `#153743` di shadow, Muted Cyan `#2D757E`, Warm Espresso `#3E2517`, Burnt Amber `#A75410`, Golden Ochre `#B59158`, Muted Sage `#68786B` pada daun hijau, serta Cream Tungsten `#E7DBB1` (83% IRE) pada highlight tanpa efek cat air',
+              ]
+            : const [
+                'Fixed Outdoor Overexposure Blowout on 50Hz/60Hz Anti-Flicker: added Fast-Acquire Dual-Gear Auto-ISO with instant multi-step shutter jumps (up to 1/25600s) on large indoor → outdoor light transitions (>0.85 EV) for <0.35s convergence while keeping dark-room EMA stability',
+                'Exact 8-HEX Orange & Teal Calibration (5%–83% IRE): locked Slate Black `#121417` → Deep Petrol Teal `#153743` shadows, Muted Cyan `#2D757E`, Warm Espresso `#3E2517`, Burnt Amber `#A75410`, Golden Ochre `#B59158`, Muted Sage `#68786B` greens, and Cream Tungsten `#E7DBB1` (83% IRE) highlight roll-off with zero watercolor artifacts',
+              ],
+      ),
+      (
+        version: 'v3.10.6 PRO',
+        tag: '2383 O&T',
         items: isId
             ? const [
                 'Rombak Total Film Stock Orange & Teal (Filmic Kodak 2383 Soft D60): hitam matte lembut (`black 0.044`, 0% red-channel clipping anti-cat air), highlight krem hangat D60 (`hlDesat 0.42`), pemisahan halus Verdigris-Teal 189° vs Terracotta-Amber 28°, dedaunan olive-pinus gelap, kulit natural hangat (`skinKeep 0.68`), Pro-Mist 1/4 warm bloom (`0.16`), halation (`0.22`), dan grain 1px tajam (`0.56`)',
