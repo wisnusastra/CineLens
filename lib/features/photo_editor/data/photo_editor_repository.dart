@@ -76,6 +76,7 @@ class PhotoEditorRepository {
     required Map<String, dynamic> payload,
     int maxDimension = 1600,
     double timestampSeconds = 0.0,
+    double quality = 0.88,
   }) async {
     final bytes = await _channel.invokeMethod<Uint8List>(
       'editorRenderPreview',
@@ -84,6 +85,7 @@ class PhotoEditorRepository {
         'isVideo': isVideo,
         'maxDimension': maxDimension,
         'timestampSeconds': timestampSeconds,
+        'quality': quality,
         ...payload,
       },
     ).timeout(const Duration(seconds: 60));
@@ -139,7 +141,7 @@ class PhotoEditorRepository {
         ...payload,
         'fps': fps,
       },
-    ).timeout(const Duration(minutes: 40));
+    ).timeout(const Duration(minutes: 16));
     if (exported == null || exported.isEmpty) {
       throw PlatformException(
         code: 'export_failed',
@@ -147,6 +149,15 @@ class PhotoEditorRepository {
       );
     }
     return exported;
+  }
+
+  /// Cancels any active native gallery video export immediately.
+  Future<void> cancelExport() async {
+    try {
+      await _channel.invokeMethod<void>('cancelEditorExport');
+    } catch (_) {
+      // Best-effort cancellation.
+    }
   }
 
   /// Computes a Lightroom-style 1-tap Auto Tone recommendation natively from

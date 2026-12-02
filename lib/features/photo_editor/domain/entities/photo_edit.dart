@@ -1198,24 +1198,77 @@ class EditValueFormat {
   }
 }
 
-/// Kept here so both the editor screen and tests can reuse the sampling code
-/// used by the preview painter.
+/// Fritsch-Carlson Monotone Cubic Hermite Spline (1:1 with Lightroom and native
+/// Swift `PhotoEditor.sample`): smooth C¹ curve with zero overshoot or kinks!
 double sampleCurve(List<CurvePoint> points, double x) {
-  if (points.length < 2) return x.clamp(0.0, 1.0);
+  final n = points.length;
+  if (n < 2) return x.clamp(0.0, 1.0);
   final value = x.clamp(0.0, 1.0);
 
-  if (value <= points.first.x) return points.first.y;
-  if (value >= points.last.x) return points.last.y;
+  if (value <= points.first.x) return points.first.y.clamp(0.0, 1.0);
+  if (value >= points.last.x) return points.last.y.clamp(0.0, 1.0);
 
-  for (var index = 0; index < points.length - 1; index++) {
-    final a = points[index];
-    final b = points[index + 1];
-    if (value >= a.x && value <= b.x) {
-      final span = b.x - a.x;
-      if (span.abs() < 0.00001) return b.y;
-      final t = (value - a.x) / span;
-      return (a.y + (b.y - a.y) * t).clamp(0.0, 1.0);
+  if (n == 2) {
+    final span = points[1].x - points[0].x;
+    if (span.abs() < 0.00001) return points[1].y.clamp(0.0, 1.0);
+    final t = (value - points[0].x) / span;
+    return (points[0].y + (points[1].y - points[0].y) * t).clamp(0.0, 1.0);
+  }
+
+  final dx = List<double>.filled(n - 1, 0.0);
+  final secant = List<double>.filled(n - 1, 0.0);
+  for (var i = 0; i < n - 1; i++) {
+    final h = points[i + 1].x - points[i].x;
+    dx[i] = h;
+    secant[i] = h.abs() < 1e-6 ? 0.0 : (points[i + 1].y - points[i].y) / h;
+  }
+
+  final tangents = List<double>.filled(n, 0.0);
+  tangents[0] = secant[0];
+  tangents[n - 1] = secant[n - 2];
+  for (var i = 1; i < n - 1; i++) {
+    if (secant[i - 1] * secant[i] <= 0.0) {
+      tangents[i] = 0.0;
+    } else {
+      tangents[i] = 0.5 * (secant[i - 1] + secant[i]);
     }
   }
-  return math.min(points.last.y, 1.0);
+
+  for (var i = 0; i < n - 1; i++) {
+    if (secant[i].abs() < 1e-9) {
+      tangents[i] = 0.0;
+      tangents[i + 1] = 0.0;
+    } else {
+      final a = tangents[i] / secant[i];
+      final b = tangents[i + 1] / secant[i];
+      final sq = a * a + b * b;
+      if (sq > 9.0) {
+        final tau = 3.0 / math.sqrt(sq);
+        tangents[i] = tau * a * secant[i];
+        tangents[i + 1] = tau * b * secant[i];
+      }
+    }
+  }
+
+  for (var i = 0; i < n - 1; i++) {
+    final a = points[i];
+    final b = points[i + 1];
+    if (value >= a.x && value <= b.x) {
+      final h = dx[i];
+      if (h.abs() < 0.00001) return b.y.clamp(0.0, 1.0);
+      final t = (value - a.x) / h;
+      final t2 = t * t;
+      final t3 = t2 * t;
+      final h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+      final h10 = t3 - 2.0 * t2 + t;
+      final h01 = -2.0 * t3 + 3.0 * t2;
+      final h11 = t3 - t2;
+      final y = h00 * a.y +
+          h10 * h * tangents[i] +
+          h01 * b.y +
+          h11 * h * tangents[i + 1];
+      return y.clamp(0.0, 1.0);
+    }
+  }
+  return points.last.y.clamp(0.0, 1.0);
 }

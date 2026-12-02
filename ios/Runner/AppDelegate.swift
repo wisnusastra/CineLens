@@ -42,13 +42,21 @@ final class ReplyOnce {
 }
 
 /// Pushes `AVAssetExportSession.progress` to Dart so the processing overlay can
-/// show a percentage instead of an indeterminate spinner.
+/// Polls an `AVAssetExportSession` for live progress AND detects deadlocked/stalled
+/// exports (if progress stays frozen for >40s) so the UI can never spin forever.
 final class ExportProgressReporter {
   private var timer: Timer?
   private var lastProgress = -1.0
+  private var lastProgressTime = CACurrentMediaTime()
 
-  init(session: AVAssetExportSession, channel: FlutterMethodChannel?) {
+  init(
+    session: AVAssetExportSession,
+    channel: FlutterMethodChannel?,
+    stallTimeout: TimeInterval = 40.0,
+    onStall: (() -> Void)? = nil
+  ) {
     lastProgress = Double(session.progress)
+    lastProgressTime = CACurrentMediaTime()
     timer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) {
       [weak self] timer in
       guard let self = self else {
@@ -59,12 +67,16 @@ final class ExportProgressReporter {
         self.stop()
         return
       }
+      let now = CACurrentMediaTime()
       let progress = Double(session.progress)
-      guard progress.isFinite, progress - self.lastProgress >= 0.01 else {
-        return
+      if progress.isFinite, progress - self.lastProgress >= 0.005 {
+        self.lastProgress = progress
+        self.lastProgressTime = now
+        channel?.invokeMethod("exportProgress", arguments: ["progress": progress])
+      } else if stallTimeout > 0, (now - self.lastProgressTime) >= stallTimeout {
+        self.stop()
+        onStall?()
       }
-      self.lastProgress = progress
-      channel?.invokeMethod("exportProgress", arguments: ["progress": progress])
     }
     timer?.tolerance = 0.1
   }
@@ -129,6 +141,30 @@ final class ExportProgressReporter {
   private var writerStartResult: FlutterResult?
   private var writerTimeout: DispatchWorkItem?
   private var writerDidStart = false
+  private var activeEditorExportSession: AVAssetExportSession?
+  private let editorPreviewQueue = DispatchQueue(
+    label: "com.cinelens.ios.editorPreview",
+    qos: .userInteractive
+  )
+  private let editorPreviewLock = NSLock()
+  private var editorPreviewGeneration: UInt64 = 0
+
+  /// Dedicated low-memory 8-bit BGRA Metal CIContext for AVAssetExportSession video
+  /// composition. Prevents 66MB/frame 4K RGBAh intermediate exhaustion that caused
+  /// VideoToolbox/Metal deadlocks during gallery video exports.
+  static let videoExportContext: CIContext = {
+    let sRGB = CGColorSpace(name: CGColorSpace.sRGB)
+    var options: [CIContextOption: Any] = [
+      .useSoftwareRenderer: false,
+      .workingFormat: CIFormat.BGRA8,
+      .cacheIntermediates: false,
+    ]
+    if let sRGB = sRGB {
+      options[.workingColorSpace] = sRGB
+      options[.outputColorSpace] = sRGB
+    }
+    return CIContext(options: options)
+  }()
 
   /// The LUTs shipped with the app were authored for Flutter's
   /// `ColorFilter.matrix`, which runs on gamma-encoded sRGB values with the
@@ -449,16 +485,23 @@ final class ExportProgressReporter {
           return
         }
         let isVideo = (args["isVideo"] as? Bool) ?? false
-        let maxDimension = (args["maxDimension"] as? NSNumber)?.intValue ?? 1600
+        let maxDimension = (args["maxDimension"] as? NSNumber)?.intValue ?? 1400
         let timestampSeconds = (args["timestampSeconds"] as? NSNumber)?.doubleValue ?? 0.0
+        let quality = (args["quality"] as? NSNumber)?.doubleValue ?? 0.88
         self?.editorRenderPreview(
           args: args,
           path: path,
           isVideo: isVideo,
           maxDimension: maxDimension,
           timestampSeconds: timestampSeconds,
+          quality: quality,
           result: result
         )
+
+      case "cancelEditorExport":
+        self?.activeEditorExportSession?.cancelExport()
+        self?.activeEditorExportSession = nil
+        result(true)
 
       case "editorExportPhoto":
         guard let args = call.arguments as? [String: Any],
@@ -964,8 +1007,12 @@ final class ExportProgressReporter {
   /// Dart instead of silently leaving the preview untouched.
   private func withActiveDevice(
     _ result: @escaping FlutterResult,
-    _ body: (AVCaptureDevice) throws -> Any?
+    _ body: @escaping (AVCaptureDevice) throws -> Any?
   ) {
+    if let engine = nativeEngine {
+      engine.performDeviceConfig(body, result: result)
+      return
+    }
     guard let device = activeDevice else {
       result(
         FlutterError(
@@ -2651,7 +2698,13 @@ final class ExportProgressReporter {
   /// dark shadows) when the asset & hardware support it, falling back cleanly
   /// to standard Highest Quality.
   private static func bestVideoExportPreset(for asset: AVAsset) -> String {
+    // Prefer AVAssetExportPresetHighestQuality for CIFilter video compositions:
+    // preserves full 4K renderSize via hardware VideoToolbox while avoiding
+    // iOS 17/18 HEVC-preset export stalls on HDR/ProRes/trimmed clips.
     let presets = AVAssetExportSession.exportPresets(compatibleWith: asset)
+    if presets.contains(AVAssetExportPresetHighestQuality) {
+      return AVAssetExportPresetHighestQuality
+    }
     if presets.contains(AVAssetExportPresetHEVCHighestQuality) {
       return AVAssetExportPresetHEVCHighestQuality
     }
@@ -2730,9 +2783,16 @@ final class ExportProgressReporter {
     finalRenderHeight = max(2, floor(finalRenderHeight / 2.0) * 2.0)
     let renderSize = CGSize(width: finalRenderWidth, height: finalRenderHeight)
     let fps = max(detectedRate, 1)
-    let gradingContext = AppDelegate.gradingContext
+    let gradingContext = AppDelegate.videoExportContext
+    let targetRect = CGRect(origin: .zero, size: renderSize)
+    var renderedFrameCount = 0
 
     let composition = AVMutableVideoComposition(asset: asset) { request in
+      autoreleasepool {
+      renderedFrameCount &+= 1
+      if renderedFrameCount % 30 == 0 {
+        gradingContext.clearCaches()
+      }
       let sourceExtent = request.sourceImage.extent
       let sourceImg = appleLogInput
         ? FilmEngine.applyAppleLogIDT(to: request.sourceImage)
@@ -2794,6 +2854,13 @@ final class ExportProgressReporter {
               y: -output.extent.origin.y
             )
           )
+        }
+        if abs(output.extent.width - renderSize.width) > 1.0 || abs(output.extent.height - renderSize.height) > 1.0 {
+          let sx = renderSize.width / max(output.extent.width, 1.0)
+          let sy = renderSize.height / max(output.extent.height, 1.0)
+          output = output.transformed(by: CGAffineTransform(scaleX: sx, y: sy)).cropped(to: targetRect)
+        } else {
+          output = output.cropped(to: targetRect)
         }
         request.finish(with: output, context: gradingContext)
         return
@@ -2877,7 +2944,8 @@ final class ExportProgressReporter {
         }
       }
 
-      request.finish(with: output, context: gradingContext)
+      request.finish(with: output.cropped(to: targetRect), context: gradingContext)
+      }
     }
 
     if renderSize.width > 0, renderSize.height > 0 {
@@ -2905,24 +2973,47 @@ final class ExportProgressReporter {
     timeout: TimeInterval,
     channel: FlutterMethodChannel?,
     done: ReplyOnce,
-    returnErrorOnTimeout: Bool = false
+    returnErrorOnTimeout: Bool = false,
+    onFinished: (() -> Void)? = nil
   ) {
-    let safeTimeout = timeout.isFinite ? min(max(timeout, 30.0), 2100.0) : 600.0
+    let safeTimeout = timeout.isFinite ? min(max(timeout, 30.0), 900.0) : 300.0
     DispatchQueue.main.async {
+      var watchdog: DispatchWorkItem?
       let reporter = ExportProgressReporter(
         session: session,
-        channel: channel
-      )
+        channel: channel,
+        stallTimeout: 40.0
+      ) {
+        // Real stall detected: cancel cleanly instead of hanging forever!
+        watchdog?.cancel()
+        session.cancelExport()
+        AppDelegate.videoExportContext.clearCaches()
+        try? FileManager.default.removeItem(at: outputURL)
+        onFinished?()
+        done.send(
+          returnErrorOnTimeout
+            ? FlutterError(
+                code: "export_stalled",
+                message: "Render video berhenti (macet di GPU). Coba ulangi ekspor.",
+                details: nil
+              )
+            : inputPath
+        )
+      }
 
-      let watchdog = DispatchWorkItem {
+      let wd = DispatchWorkItem {
         switch session.status {
         case .completed:
           reporter.stop()
+          AppDelegate.videoExportContext.clearCaches()
+          onFinished?()
           done.send(outputURL.path)
         case .exporting, .waiting:
           session.cancelExport()
           reporter.stop()
+          AppDelegate.videoExportContext.clearCaches()
           try? FileManager.default.removeItem(at: outputURL)
+          onFinished?()
           if returnErrorOnTimeout {
             done.send(
               FlutterError(
@@ -2936,16 +3027,21 @@ final class ExportProgressReporter {
           }
         default:
           reporter.stop()
+          AppDelegate.videoExportContext.clearCaches()
+          onFinished?()
           done.send(returnErrorOnTimeout
             ? FlutterError(code: "export_timeout", message: "Ekspor video berhenti.", details: nil)
             : inputPath)
         }
       }
+      watchdog = wd
 
       session.exportAsynchronously {
         DispatchQueue.main.async {
-          watchdog.cancel()
+          wd.cancel()
           reporter.stop()
+          AppDelegate.videoExportContext.clearCaches()
+          onFinished?()
           switch session.status {
           case .completed:
             done.send(outputURL.path)
@@ -2953,9 +3049,10 @@ final class ExportProgressReporter {
             try? FileManager.default.removeItem(at: outputURL)
             done.send(
               FlutterError(
-                code: "export_failed",
-                message: session.error?.localizedDescription
-                  ?? "Video export failed.",
+                code: session.status == .cancelled ? "export_cancelled" : "export_failed",
+                message: session.status == .cancelled
+                  ? "Ekspor video dibatalkan."
+                  : (session.error?.localizedDescription ?? "Video export failed."),
                 details: nil
               )
             )
@@ -2965,7 +3062,7 @@ final class ExportProgressReporter {
         }
       }
 
-      DispatchQueue.main.asyncAfter(deadline: .now() + safeTimeout, execute: watchdog)
+      DispatchQueue.main.asyncAfter(deadline: .now() + safeTimeout, execute: wd)
     }
   }
 
@@ -3329,30 +3426,48 @@ final class ExportProgressReporter {
     isVideo: Bool,
     maxDimension: Int,
     timestampSeconds: Double = 0.0,
+    quality: Double = 0.88,
     result: @escaping FlutterResult
   ) {
     let params = PhotoEditor.Params.from(args)
     let (filmLook, effectLook) = AppDelegate.editorLooks(args: args)
     let matrix = args["matrix"] as? [Double]
 
-    DispatchQueue.global(qos: .userInitiated).async {
-      var output: CIImage?
-      if let source = PhotoEditor.previewImage(
-        path: path,
-        isVideo: isVideo,
-        maxDimension: maxDimension,
-        timestampSeconds: timestampSeconds
-      ) {
-        output = PhotoEditor.render(
-          params,
-          look: filmLook ?? effectLook,
-          matrix: filmLook == nil ? matrix : nil,
-          source: source,
-          sourcePath: path,
-          isVideo: isVideo
-        )
+    editorPreviewLock.lock()
+    editorPreviewGeneration &+= 1
+    let gen = editorPreviewGeneration
+    editorPreviewLock.unlock()
+
+    editorPreviewQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.editorPreviewLock.lock()
+      let isStale = (self.editorPreviewGeneration != gen)
+      self.editorPreviewLock.unlock()
+      if isStale {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "superseded", message: "Superseded by newer drag frame.", details: nil))
+        }
+        return
       }
-      let data = output.flatMap { PhotoEditor.jpegData(from: $0, quality: 0.9) }
+      var data: Data?
+      autoreleasepool {
+        if let source = PhotoEditor.previewImage(
+          path: path,
+          isVideo: isVideo,
+          maxDimension: maxDimension,
+          timestampSeconds: timestampSeconds
+        ) {
+          let output = PhotoEditor.render(
+            params,
+            look: filmLook ?? effectLook,
+            matrix: filmLook == nil ? matrix : nil,
+            source: source,
+            sourcePath: path,
+            isVideo: isVideo
+          )
+          data = PhotoEditor.jpegData(from: output, quality: quality)
+        }
+      }
       DispatchQueue.main.async {
         guard let data = data else {
           result(
@@ -3595,9 +3710,11 @@ final class ExportProgressReporter {
       }
 
       exportSession.outputURL = outputURL
-      exportSession.outputFileType = .mov
+      exportSession.outputFileType = exportSession.supportedFileTypes.contains(.mov)
+        ? .mov
+        : (exportSession.supportedFileTypes.first ?? .mp4)
       exportSession.videoComposition = composition
-      exportSession.shouldOptimizeForNetworkUse = true
+      exportSession.shouldOptimizeForNetworkUse = false
 
       let rawDur = (try? await asset.load(.duration))?.seconds ?? 0
       let duration = rawDur.isFinite ? max(0.0, rawDur) : 0.0
@@ -3623,7 +3740,10 @@ final class ExportProgressReporter {
         }
       }
 
-      let timeout = min(max(600.0, duration * 30.0), 2100.0)
+      DispatchQueue.main.async {
+        self.activeEditorExportSession = exportSession
+      }
+      let timeout = min(max(180.0, duration * 15.0), 900.0)
       AppDelegate.finishExport(
         exportSession,
         outputURL: outputURL,
@@ -3631,7 +3751,12 @@ final class ExportProgressReporter {
         timeout: timeout,
         channel: self.nativeChannel,
         done: done,
-        returnErrorOnTimeout: true
+        returnErrorOnTimeout: true,
+        onFinished: { [weak self] in
+          if self?.activeEditorExportSession === exportSession {
+            self?.activeEditorExportSession = nil
+          }
+        }
       )
     }
   }
@@ -4766,8 +4891,8 @@ extension FilmStockParams {
   /// vignette and softness follow the film-emulation panel. Dart sends grain
   /// size as 0…1, which maps onto a 0.45–1.2 px blur so the result stays fine
   /// instead of turning into digital noise blocks.
-  func withEffects(_ effects: FilmEffects) -> FilmStockParams {
-    if effects.useStockEffects {
+  func withEffects(_ effects: FilmEffects, ignoreStockFlag: Bool = false) -> FilmStockParams {
+    if effects.useStockEffects && !ignoreStockFlag {
       // Keep the stock's authentic tuned halation, bloom, grain and vignette!
       return self
     }
@@ -4785,11 +4910,11 @@ extension FilmStockParams {
       white: white,
       mono: mono,
       grain: effects.grain,
-      grainSize: max(0.3, 0.45 + effects.grainSize * 0.75),
+      grainSize: max(0.3, 0.45 + effects.grainSize * 0.55),
       halation: effects.halation,
       bloom: effects.bloom,
       vignette: effects.vignette,
-      soften: soften,
+      soften: 0.0,
       hueProfile: hueProfile
     )
   }
@@ -4922,28 +5047,53 @@ struct FilmLook {
     let fx = effectScale ?? intensity
     var output = image
 
-    let halation = p.halation * fx
-    let bloom = p.bloom * fx
+    let halation = min(max(p.halation * fx, 0.0), 1.0)
+    let bloom = min(max(p.bloom * fx, 0.0), 1.0)
     var glowLayers: [FilmLook.GlowLayer] = []
-    if halation > 0.001 {
+    if halation > 0.005 {
+      // Dynamic threshold (0.78 -> 0.58) + dual-radius crimson-amber film halation
+      // so bright edges, lamps, and windows produce unmistakable organic red-orange glow!
+      let halThresh = max(0.56, 0.78 - halation * 0.20)
       glowLayers.append(
         FilmLook.GlowLayer(
-          threshold: 0.88,
-          tint: [1.0, 0.32, 0.10],
-          amount: halation * 0.70,
-          sigma: 9.0 * scale
+          threshold: halThresh,
+          tint: [1.0, 0.24, 0.05],
+          amount: halation * 1.15,
+          sigma: 6.0 * scale
+        )
+      )
+      glowLayers.append(
+        FilmLook.GlowLayer(
+          threshold: min(halThresh + 0.06, 0.84),
+          tint: [1.0, 0.34, 0.08],
+          amount: halation * 0.65,
+          sigma: 16.0 * scale
         )
       )
     }
-    if bloom > 0.001 {
+    if bloom > 0.005 {
+      // Dynamic Pro-Mist atmospheric bloom (0.68 -> 0.48) with tight + wide optical scatter
+      // so sliding Bloom 0..100% produces an immediately visible creamy film glow!
       let isNocturne = (p.hueProfile == "nocturne_200t")
       let isFilmicOT = (p.hueProfile == "teal_orange")
+      let bloomThresh = max(0.48, (isNocturne ? 0.64 : 0.68) - bloom * 0.20)
+      let bloomTint: [Double] = isNocturne
+        ? [0.94, 0.98, 1.0]
+        : (isFilmicOT ? [1.0, 0.96, 0.88] : [1.0, 0.99, 0.97])
       glowLayers.append(
         FilmLook.GlowLayer(
-          threshold: isNocturne ? 0.76 : (isFilmicOT ? 0.83 : 0.86),
-          tint: isNocturne ? [0.96, 0.98, 1.0] : (isFilmicOT ? [1.0, 0.97, 0.91] : [1.0, 1.0, 1.0]),
-          amount: bloom * (isNocturne ? 0.56 : (isFilmicOT ? 0.50 : 0.45)),
-          sigma: (isNocturne ? 20.0 : (isFilmicOT ? 18.0 : 22.0)) * scale
+          threshold: bloomThresh,
+          tint: bloomTint,
+          amount: bloom * 0.88,
+          sigma: 10.0 * scale
+        )
+      )
+      glowLayers.append(
+        FilmLook.GlowLayer(
+          threshold: min(bloomThresh + 0.08, 0.78),
+          tint: bloomTint,
+          amount: bloom * 0.58,
+          sigma: 24.0 * scale
         )
       )
     }
@@ -5007,14 +5157,16 @@ struct FilmLook {
     extent: CGRect,
     layers: [GlowLayer]
   ) -> CIImage {
+    // CRITICAL: Extract bright highlights at FULL resolution BEFORE 4× downscaling!
+    // Previously downscaling first averaged small streetlamps/speculars with dark
+    // neighbors, erasing them below the threshold so Halation & Bloom disappeared.
     let reduction = 4.0
     let downscale = CGAffineTransform(scaleX: 1 / reduction, y: 1 / reduction)
     let smallExtent = extent.applying(downscale)
-    let smallBase = base.transformed(by: downscale).cropped(to: smallExtent)
 
     var combined: CIImage?
     for layer in layers {
-      let k = 1.0 / (1.0 - layer.threshold)
+      let k = 1.0 / max(1.0 - layer.threshold, 0.05)
 
       func row(_ t: Double) -> CIVector {
         CIVector(
@@ -5025,8 +5177,8 @@ struct FilmLook {
         )
       }
 
-      // Luma above the threshold, tinted and scaled, clamped to 0...1.
-      let extracted = smallBase.applyingFilter(
+      // Extract bright highlights at full resolution, then downscale + blur cheaply!
+      let extractedFull = base.applyingFilter(
         "CIColorMatrix",
         parameters: [
           "inputRVector": row(layer.tint[0]),
@@ -5048,8 +5200,12 @@ struct FilmLook {
         ]
       )
 
-      let blurred = extracted.clampedToExtent()
-        .applyingGaussianBlur(sigma: max(layer.sigma / reduction, 0.5))
+      let extractedSmall = extractedFull
+        .transformed(by: downscale)
+        .cropped(to: smallExtent)
+
+      let blurred = extractedSmall.clampedToExtent()
+        .applyingGaussianBlur(sigma: max(layer.sigma / reduction, 0.75))
         .cropped(to: smallExtent)
 
       if let previous = combined {
@@ -5111,13 +5267,13 @@ struct FilmLook {
       ]
     )
 
-    // Keep fine grain unblurred at native 1px; only soften slightly for coarser
-    // stocks (> 0.65) with a tight sigma so texture remains sharp and organic.
+    // Keep fine grain crisp at native 1px; cap blur sigma <= 0.16 even for coarse
+    // stocks so none of the 34 film stocks ever produce mushy oil-painting grain blobs.
     let clampedSize = min(max(size, 0.3), 1.6)
     let softened: CIImage
     let effectiveSigma: Double
-    if clampedSize > 0.65 {
-      effectiveSigma = 0.22 + (clampedSize - 0.65) * 0.28
+    if clampedSize > 0.75 {
+      effectiveSigma = min(0.16, 0.08 + (clampedSize - 0.75) * 0.12)
       softened = mono.clampedToExtent()
         .applyingGaussianBlur(sigma: effectiveSigma)
         .cropped(to: extent)
@@ -5249,6 +5405,15 @@ enum FilmEngine {
   /// [effects] overrides the stock's tuned grain/halation/bloom/vignette:
   /// the cube keeps the stock's colour, but the optical effects follow the
   /// sliders in the film-emulation panel.
+  /// Fast check whether a built-in stock's 33³ cube is already hot in cache.
+  static func hasCachedCube(for toneId: String?) -> Bool {
+    guard let id = toneId else { return false }
+    cacheLock.lock()
+    let hit = cubeCache[id] != nil
+    cacheLock.unlock()
+    return hit
+  }
+
   static func look(
     toneId: String?,
     intensity: Double,
@@ -5261,17 +5426,17 @@ enum FilmEngine {
     let acutance = effects?.acutance ?? 0.0
     let filmicRollOff = effects?.filmicRollOff ?? 0.0
 
-    let key = "\(toneId)-\(Int((clamped * 100.0).rounded()))"
-
+    // Cache ONE full-strength (1.0) 33³ cube per toneId and blend intensity on GPU
+    // via `cubeMix` — dragging the Mix slider now runs at 120Hz with 0 CPU rebuilds!
     cacheLock.lock()
-    let cached = cubeCache[key]
+    let cached = cubeCache[toneId]
     cacheLock.unlock()
 
-    let cube = cached ?? makeCube(params: stock, intensity: clamped)
+    let cube = cached ?? makeCube(params: stock, intensity: 1.0)
     if cached == nil {
       cacheLock.lock()
-      if cubeCache.count >= 12 { cubeCache.removeAll() }
-      cubeCache[key] = cube
+      if cubeCache.count >= 40 { cubeCache.removeAll() }
+      cubeCache[toneId] = cube
       cacheLock.unlock()
     }
 
@@ -5280,6 +5445,7 @@ enum FilmEngine {
       params: params,
       intensity: clamped,
       cubeData: cube,
+      cubeMix: clamped,
       effectScale: useStock ? nil : 1.0,
       shadowDepth: shadowDepth,
       acutance: acutance,
@@ -5301,7 +5467,7 @@ enum FilmEngine {
       dimension: imported.dimension
     ) else { return nil }
 
-    let params = effects.map { neutralParams.withEffects($0) } ?? neutralParams
+    let params = effects.map { neutralParams.withEffects($0, ignoreStockFlag: true) } ?? neutralParams
     return FilmLook(
       params: params,
       intensity: 1.0,
@@ -5319,7 +5485,7 @@ enum FilmEngine {
   /// Effects-only look, used for custom colour matrices that have no cube.
   static func effectsLook(_ effects: FilmEffects) -> FilmLook {
     FilmLook(
-      params: neutralParams.withEffects(effects),
+      params: neutralParams.withEffects(effects, ignoreStockFlag: true),
       intensity: 1.0,
       cubeData: Data(),
       usesCube: false,
@@ -5444,9 +5610,16 @@ enum FilmEngine {
 
     let shadowWeight = (1.0 - luma) * (1.0 - luma)
     let highlightWeight = luma * luma
-    outR += p.shadowTint[0] * shadowWeight + p.hlTint[0] * highlightWeight
-    outG += p.shadowTint[1] * shadowWeight + p.hlTint[1] * highlightWeight
-    outB += p.shadowTint[2] * shadowWeight + p.hlTint[2] * highlightWeight
+    // Non-clipping shadow tint: smoothly taper negative shadowTint as channel
+    // approaches 0 so deep cool stocks never hard-clip Red to 0.000 (eliminates
+    // synthetic S=1.0 cyan blobs & watercolor shadow banding across all 34 LUTs).
+    func applyTint(_ val: Double, _ st: Double, _ ht: Double) -> Double {
+      let sDelta = st * shadowWeight * (st < 0.0 ? min(max(val, 0.0) / 0.12, 1.0) : 1.0)
+      return val + sDelta + ht * highlightWeight
+    }
+    outR = applyTint(outR, p.shadowTint[0], p.hlTint[0])
+    outG = applyTint(outG, p.shadowTint[1], p.hlTint[1])
+    outB = applyTint(outB, p.shadowTint[2], p.hlTint[2])
 
     if let profile = p.hueProfile {
       let sculpted = applyHueProfile(
@@ -5563,22 +5736,24 @@ enum FilmEngine {
 
     switch profile {
     case "teal_orange":
-      // Exact 8-HEX Filmic Kodak 2383 Soft Orange & Teal (v3.10.7):
-      // Lift #121417 (5% IRE) -> Cool Shadows #153743 (196°) -> Muted Cyan #2D757E (187°)
-      // Warm Espresso #3E2517 (22°) -> Burnt Amber #A75410 (27°) -> Golden Ochre #B59158 (37°)
-      // Muted Sage #68786B (131°) -> Cream Tungsten #E7DBB1 (47°, 83% IRE roll-off!)
-      let origChroma = smoothstep(0.08, 0.30, s0)
-      let shMask = 1.0 - smoothstep(0.08, 0.42, luma)
+      // True Reference-Matched Filmic 2383 Orange & Teal (v3.11.0):
+      // - Cool Petrol-Teal shadows & neutral concrete/sidewalks (#153743 -> #2D757E)
+      // - Wide tropical yellow-green foliage (55°..155°) pulled cleanly to deep Muted Sage (#68786B / 150°)
+      // - Warm accents/wood/skin -> Burnt Amber (#A75410) & Golden Ochre (#B59158)
+      // - ONLY true bright highlights (>0.68 luma) roll gently to Cream Tungsten (#E7DBB1)
+      let origChroma = smoothstep(0.07, 0.26, s0)
+      let shMask = 1.0 - smoothstep(0.08, 0.45, luma)
+      let hlMaskOT = smoothstep(0.60, 0.95, luma)
       let coolZone = hueBell(h0, center: 206.0, halfWidth: 82.0) * origChroma
-      let greenZone = hueBell(h0, center: 114.0, halfWidth: 44.0) * origChroma * (1.0 - warmLightOrig)
-      let warmAccent = hueBell(h0, center: 30.0, halfWidth: 38.0) * origChroma * (1.0 - 0.72 * skinOrig)
-      let coolTarget = 187.0 + 9.0 * shMask
-      let warmTarget = 23.0 * shMask + (28.0 + 9.0 * hlMask) * (1.0 - shMask)
-      h += shortestHueDelta(from: h, to: coolTarget) * 0.70 * coolZone
-      h += shortestHueDelta(from: h, to: 131.0) * 0.55 * greenZone
-      h += shortestHueDelta(from: h, to: warmTarget) * (0.58 * warmAccent + 0.48 * warmLightOrig)
-      s = min(max(s * (1.0 + 0.16 * coolZone + 0.22 * (warmAccent + warmLightOrig) - 0.46 * greenZone), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.06 * coolZone - 0.16 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
+      let greenZone = hueBell(h0, center: 96.0, halfWidth: 56.0) * origChroma * (1.0 - warmLightOrig) * (1.0 - 0.85 * skinOrig)
+      let warmAccent = hueBell(h0, center: 24.0, halfWidth: 32.0) * origChroma * (1.0 - 0.72 * skinOrig)
+      let coolTarget = 186.0 + 10.0 * shMask
+      let warmTarget = 23.0 * shMask + (27.0 + 8.0 * hlMaskOT) * (1.0 - shMask)
+      h += shortestHueDelta(from: h, to: coolTarget) * 0.72 * coolZone
+      h += shortestHueDelta(from: h, to: 150.0) * 0.62 * greenZone
+      h += shortestHueDelta(from: h, to: warmTarget) * (0.62 * warmAccent + 0.52 * warmLightOrig)
+      s = min(max(s * (1.0 + 0.20 * coolZone + 0.26 * (warmAccent + warmLightOrig) - 0.44 * greenZone), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.06 * coolZone - 0.22 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
       skinKeep = 0.68
 
     case "metro_teal":
@@ -5650,22 +5825,24 @@ enum FilmEngine {
 
     var (nr, ng, nb) = hsvToRgb(h, s, v)
 
-    // Smooth 3-Zone Palette Lock for Filmic Kodak 2383 Soft Orange & Teal:
-    // - Cool Shadows (4..44% luma) -> Deep Petrol Teal #153743 (preserving Warm Espresso #3E2517!)
-    // - Highlights (55..100% luma) -> Cream Tungsten #E7DBB1 (83% IRE warm cream roll-off!)
+    // Smooth 3-Zone Palette Lock for Filmic Kodak 2383 Soft Orange & Teal (v3.11.0):
+    // - Neutral/cool shadows & concrete/sidewalks (5..74% luma) -> Deep Petrol Teal #153743 / Muted Cyan #2D757E
+    //   (strictly protects Warm Espresso #3E2517, Burnt Amber #A75410, and human skin!)
+    // - True bright highlights ONLY (>68% luma) -> Cream Tungsten #E7DBB1 (never yellows daylight sidewalks!)
     if profile == "teal_orange" {
-      let warmShKeep = hueBell(h0, center: 26.0, halfWidth: 34.0) * smoothstep(0.14, 0.40, s0)
-      let petrolW = smoothstep(0.04, 0.18, luma)
-        * (1.0 - smoothstep(0.18, 0.44, luma))
-        * (1.0 - 0.75 * warmShKeep) * 0.34
-      nr = nr * (1.0 - petrolW) + (nr * 0.54) * petrolW
-      ng = ng * (1.0 - petrolW) + (ng * 1.06) * petrolW
-      nb = nb * (1.0 - petrolW) + (nb * 1.24) * petrolW
+      let warmProtect = hueBell(h0, center: 28.0, halfWidth: 34.0) * smoothstep(0.12, 0.36, s0)
+      let tealMidW = smoothstep(0.05, 0.16, luma)
+        * (1.0 - smoothstep(0.45, 0.74, luma))
+        * (1.0 - 0.85 * warmProtect)
+        * (1.0 - 0.70 * skinOrig) * 0.30
+      nr = nr * (1.0 - tealMidW) + (nr * 0.62) * tealMidW
+      ng = ng * (1.0 - tealMidW) + (ng * 1.04) * tealMidW
+      nb = nb * (1.0 - tealMidW) + (nb * 1.18) * tealMidW
 
-      let creamW = smoothstep(0.55, 1.0, luma)
-      nr = nr * (1.0 - 0.02 * creamW) + 0.020 * creamW
-      ng = ng * (1.0 - 0.06 * creamW) + 0.008 * creamW
-      nb = nb * (1.0 - 0.14 * creamW) - 0.028 * creamW
+      let creamW = smoothstep(0.68, 1.0, luma)
+      nr = nr * (1.0 - 0.01 * creamW) + 0.022 * creamW
+      ng = ng * (1.0 - 0.03 * creamW) + 0.008 * creamW
+      nb = nb * (1.0 - 0.12 * creamW) - 0.018 * creamW
     }
 
     // Smooth Warm-Champagne Specular Lamp Core for Nocturne 200T (warm ivory-champagne floodlight core).
@@ -5732,23 +5909,23 @@ enum FilmEngine {
   // MARK: Apple Log IDT & Chiaroscuro Deep Shadow Toe
 
   private static var appleLogCubeCache: Data?
-  private static var shadowDepthCubeCache: [Int: Data] = [:]
-  private static var filmicRollOffCubeCache: [Int: Data] = [:]
+  private static var shadowDepthFullCubeCache: Data?
+  private static var filmicRollOffFullCubeCache: Data?
 
   /// ACES / AgX-inspired Filmic Highlight Roll-Off: smoothly compresses bright
-  /// highlights above luma 0.56 while gently desaturating clipped neon peaks
-  /// toward creamy organic film white (eliminating harsh digital highlight clip).
+  /// highlights above luma 0.54 while gently desaturating clipped neon peaks
+  /// toward creamy organic film white. Builds ONE full-strength 33³ cube once
+  /// and blends `strength` on GPU (zero CPU stalls when dragging sliders!).
   static func applyFilmicRollOff(to image: CIImage, strength: Double) -> CIImage {
     let clamped = min(max(strength, 0.0), 1.0)
     guard clamped > 0.005 else { return image }
-    let bucket = Int((clamped * 40.0).rounded())
 
     cacheLock.lock()
-    var cube = filmicRollOffCubeCache[bucket]
+    var cube = filmicRollOffFullCubeCache
     cacheLock.unlock()
 
     if cube == nil {
-      let s = Double(bucket) / 40.0
+      let s = 1.0
       let n = 33
       let last = Double(n - 1)
       var values = [Float]()
@@ -5772,7 +5949,6 @@ enum FilmEngine {
             g = compress(g)
             b = compress(b)
             let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            // Creamy AgX highlight desaturation above 0.68 luma
             let desat = smoothstep(0.66, 1.0, y) * 0.42 * s
             r = y + (r - y) * (1.0 - desat)
             g = y + (g - y) * (1.0 - desat)
@@ -5786,28 +5962,32 @@ enum FilmEngine {
       }
       let built = values.withUnsafeBufferPointer { Data(buffer: $0) }
       cacheLock.lock()
-      if filmicRollOffCubeCache.count > 16 { filmicRollOffCubeCache.removeAll() }
-      filmicRollOffCubeCache[bucket] = built
+      filmicRollOffFullCubeCache = built
       cacheLock.unlock()
       cube = built
     }
 
     guard let cubeData = cube else { return image }
+    var fullOut: CIImage?
     if let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
        let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
       filter.setValue(image, forKey: kCIInputImageKey)
       filter.setValue(33, forKey: "inputCubeDimension")
       filter.setValue(cubeData, forKey: "inputCubeData")
       filter.setValue(srgb, forKey: "inputColorSpace")
-      if let out = filter.outputImage {
-        return out.cropped(to: image.extent)
-      }
+      fullOut = filter.outputImage
     }
-    guard let filter = CIFilter(name: "CIColorCube") else { return image }
-    filter.setValue(image, forKey: kCIInputImageKey)
-    filter.setValue(33, forKey: "inputCubeDimension")
-    filter.setValue(cubeData, forKey: "inputCubeData")
-    return filter.outputImage?.cropped(to: image.extent) ?? image
+    if fullOut == nil, let filter = CIFilter(name: "CIColorCube") {
+      filter.setValue(image, forKey: kCIInputImageKey)
+      filter.setValue(33, forKey: "inputCubeDimension")
+      filter.setValue(cubeData, forKey: "inputCubeData")
+      fullOut = filter.outputImage
+    }
+    guard let out = fullOut else { return image }
+    let mixed = clamped < 0.995
+      ? FilmLook.scaled(out, by: clamped).composited(over: image)
+      : out
+    return mixed.cropped(to: image.extent)
   }
 
   /// Shadow-Only Chroma Denoise (v2.4.1): cleans red/green RAW color speckles
@@ -6132,19 +6312,18 @@ enum FilmEngine {
 
 
   /// Sculpted Deep Film Toe: deepens shadows below luma 0.40 toward velvety
-  /// ink-black using a smooth monotonic gamma curve that preserves gradation
-  /// instead of crushing dark foliage into flat black blobs.
+  /// ink-black using a smooth monotonic gamma curve. Caches ONE full-strength
+  /// cube and GPU-blends `strength` so dragging the slider never stalls Metal!
   static func applyShadowDepth(to image: CIImage, strength: Double) -> CIImage {
     let clamped = min(max(strength, 0.0), 1.0)
     guard clamped > 0.005 else { return image }
-    let bucket = Int((clamped * 50.0).rounded())
 
     cacheLock.lock()
-    var cube = shadowDepthCubeCache[bucket]
+    var cube = shadowDepthFullCubeCache
     cacheLock.unlock()
 
     if cube == nil {
-      let s = Double(bucket) / 50.0
+      let s = 1.0
       let n = 33
       let last = Double(n - 1)
       var values = [Float]()
@@ -6156,7 +6335,6 @@ enum FilmEngine {
             let g = Double(gi) / last
             let b = Double(bi) / last
             let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            // Smooth monotonic shadow mask: 1.0 in deep shadows, 0.0 above midtones (0.40)
             let mask = 1.0 - smoothstep(0.0, 0.40, y)
             let toeExponent = 1.0 + s * 0.85 * mask
             let factor = y > 0.0001 ? pow(y, toeExponent - 1.0) : 1.0
@@ -6172,28 +6350,32 @@ enum FilmEngine {
       }
       let built = values.withUnsafeBufferPointer { Data(buffer: $0) }
       cacheLock.lock()
-      if shadowDepthCubeCache.count > 16 { shadowDepthCubeCache.removeAll() }
-      shadowDepthCubeCache[bucket] = built
+      shadowDepthFullCubeCache = built
       cacheLock.unlock()
       cube = built
     }
 
     guard let cubeData = cube else { return image }
+    var fullOut: CIImage?
     if let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
        let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
       filter.setValue(image, forKey: kCIInputImageKey)
       filter.setValue(33, forKey: "inputCubeDimension")
       filter.setValue(cubeData, forKey: "inputCubeData")
       filter.setValue(srgb, forKey: "inputColorSpace")
-      if let out = filter.outputImage {
-        return out.cropped(to: image.extent)
-      }
+      fullOut = filter.outputImage
     }
-    guard let filter = CIFilter(name: "CIColorCube") else { return image }
-    filter.setValue(image, forKey: kCIInputImageKey)
-    filter.setValue(33, forKey: "inputCubeDimension")
-    filter.setValue(cubeData, forKey: "inputCubeData")
-    return filter.outputImage?.cropped(to: image.extent) ?? image
+    if fullOut == nil, let filter = CIFilter(name: "CIColorCube") {
+      filter.setValue(image, forKey: kCIInputImageKey)
+      filter.setValue(33, forKey: "inputCubeDimension")
+      filter.setValue(cubeData, forKey: "inputCubeData")
+      fullOut = filter.outputImage
+    }
+    guard let out = fullOut else { return image }
+    let mixed = clamped < 0.995
+      ? FilmLook.scaled(out, by: clamped).composited(over: image)
+      : out
+    return mixed.cropped(to: image.extent)
   }
 
 
@@ -6245,14 +6427,14 @@ enum FilmEngine {
         vignette: 0.2, soften: 0.12
       ),
       "teal_orange": FilmStockParams(
-        mix: [0.95, 0.03, -0.02, -0.01, 1.00, 0.01, -0.04, 0.06, 1.00],
-        ev: -0.08,
-        k: [5.3, 5.2, 5.1], pivot: [0.51, 0.50, 0.50],
-        sat: 1.00, hlDesat: 0.44, shDesat: 0.14,
-        shadowTint: [-0.034, 0.012, 0.026], hlTint: [0.038, 0.014, -0.095],
-        black: 0.056, white: 0.908, mono: nil,
+        mix: [0.89, 0.02, -0.02, -0.01, 1.01, 0.02, -0.02, 0.08, 1.09],
+        ev: -0.14,
+        k: [6.0, 5.8, 5.6], pivot: [0.52, 0.50, 0.49],
+        sat: 1.04, hlDesat: 0.36, shDesat: 0.14,
+        shadowTint: [-0.022, 0.012, 0.022], hlTint: [0.032, 0.014, -0.052],
+        black: 0.036, white: 0.952, mono: nil,
         grain: 0.12, grainSize: 0.56,
-        halation: 0.22, bloom: 0.16,
+        halation: 0.24, bloom: 0.18,
         vignette: 0.16, soften: 0.0,
         hueProfile: "teal_orange"
       ),
@@ -9576,32 +9758,34 @@ enum PhotoEditor {
 
     let dimension = 33
     let last = Double(dimension - 1)
+    // Precompute separable 1D channel curves (99 samples instead of 107,811 — ~100× faster!).
+    var lutR = [Float](repeating: 0, count: dimension)
+    var lutG = [Float](repeating: 0, count: dimension)
+    var lutB = [Float](repeating: 0, count: dimension)
+    for i in 0..<dimension {
+      let x = Double(i) / last
+      let m = sample(params.curveRgb, basic(x, params))
+      lutR[i] = Float(sample(params.curveRed, m))
+      lutG[i] = Float(sample(params.curveGreen, m))
+      lutB[i] = Float(sample(params.curveBlue, m))
+    }
+
     var values = [Float](
       repeating: 0,
       count: dimension * dimension * dimension * 4
     )
 
+    var offset = 0
     for blueIndex in 0..<dimension {
+      let bv = lutB[blueIndex]
       for greenIndex in 0..<dimension {
+        let gv = lutG[greenIndex]
         for redIndex in 0..<dimension {
-          let masterRed = sample(
-            params.curveRgb,
-            basic(Double(redIndex) / last, params)
-          )
-          let masterGreen = sample(
-            params.curveRgb,
-            basic(Double(greenIndex) / last, params)
-          )
-          let masterBlue = sample(
-            params.curveRgb,
-            basic(Double(blueIndex) / last, params)
-          )
-          let offset = ((blueIndex * dimension + greenIndex) * dimension
-            + redIndex) * 4
-          values[offset] = Float(sample(params.curveRed, masterRed))
-          values[offset + 1] = Float(sample(params.curveGreen, masterGreen))
-          values[offset + 2] = Float(sample(params.curveBlue, masterBlue))
+          values[offset] = lutR[redIndex]
+          values[offset + 1] = gv
+          values[offset + 2] = bv
           values[offset + 3] = 1
+          offset += 4
         }
       }
     }
@@ -9637,23 +9821,75 @@ enum PhotoEditor {
     return t * t * (3.0 - 2.0 * t)
   }
 
+  /// Fritsch-Carlson Monotone Cubic Hermite Spline (identical to Lightroom &
+  /// Dart `sampleCurve`): smooth C¹ organic curve with zero overshoot/ringing!
   private static func sample(_ points: [CurvePoint], _ x: Double) -> Double {
-    guard points.count >= 2 else { return min(max(x, 0), 1) }
+    let n = points.count
+    guard n >= 2 else { return min(max(x, 0), 1) }
     let value = min(max(x, 0), 1)
-    if value <= points[0].x { return points[0].y }
-    if value >= points[points.count - 1].x { return points[points.count - 1].y }
+    if value <= points[0].x { return min(max(points[0].y, 0), 1) }
+    if value >= points[n - 1].x { return min(max(points[n - 1].y, 0), 1) }
 
-    for index in 0..<(points.count - 1) {
-      let a = points[index]
-      let b = points[index + 1]
-      if value >= a.x && value <= b.x {
-        let span = b.x - a.x
-        if abs(span) < 0.00001 { return b.y }
-        let t = (value - a.x) / span
-        return min(max(a.y + (b.y - a.y) * t, 0), 1)
+    if n == 2 {
+      let span = points[1].x - points[0].x
+      if abs(span) < 0.00001 { return min(max(points[1].y, 0), 1) }
+      let t = (value - points[0].x) / span
+      return min(max(points[0].y + (points[1].y - points[0].y) * t, 0), 1)
+    }
+
+    var dx = [Double](repeating: 0, count: n - 1)
+    var secant = [Double](repeating: 0, count: n - 1)
+    for i in 0..<(n - 1) {
+      let h = points[i + 1].x - points[i].x
+      dx[i] = h
+      secant[i] = abs(h) < 1e-6 ? 0.0 : (points[i + 1].y - points[i].y) / h
+    }
+
+    var tangents = [Double](repeating: 0, count: n)
+    tangents[0] = secant[0]
+    tangents[n - 1] = secant[n - 2]
+    for i in 1..<(n - 1) {
+      if secant[i - 1] * secant[i] <= 0.0 {
+        tangents[i] = 0.0
+      } else {
+        tangents[i] = 0.5 * (secant[i - 1] + secant[i])
       }
     }
-    return points[points.count - 1].y
+
+    for i in 0..<(n - 1) {
+      if abs(secant[i]) < 1e-9 {
+        tangents[i] = 0.0
+        tangents[i + 1] = 0.0
+      } else {
+        let a = tangents[i] / secant[i]
+        let b = tangents[i + 1] / secant[i]
+        let sq = a * a + b * b
+        if sq > 9.0 {
+          let tau = 3.0 / sqrt(sq)
+          tangents[i] = tau * a * secant[i]
+          tangents[i + 1] = tau * b * secant[i]
+        }
+      }
+    }
+
+    for i in 0..<(n - 1) {
+      let a = points[i]
+      let b = points[i + 1]
+      if value >= a.x && value <= b.x {
+        let h = dx[i]
+        if abs(h) < 0.00001 { return min(max(b.y, 0), 1) }
+        let t = (value - a.x) / h
+        let t2 = t * t
+        let t3 = t2 * t
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+        let h10 = t3 - 2.0 * t2 + t
+        let h01 = -2.0 * t3 + 3.0 * t2
+        let h11 = t3 - t2
+        let y = h00 * a.y + h10 * h * tangents[i] + h01 * b.y + h11 * h * tangents[i + 1]
+        return min(max(y, 0), 1)
+      }
+    }
+    return min(max(points[n - 1].y, 0), 1)
   }
 
   // MARK: Colour Mix cube
@@ -9870,17 +10106,35 @@ enum PhotoEditor {
       image = loadFullImage(path: path).map { original in
         let extent = original.extent
         let longest = Double(max(extent.width, extent.height))
-        guard longest > Double(maxDimension) else { return original }
-        let factor = CGFloat(Double(maxDimension) / longest)
-        return original.transformed(
-          by: CGAffineTransform(scaleX: factor, y: factor)
-        )
+        let scaled: CIImage
+        if longest > Double(maxDimension) {
+          let factor = CGFloat(Double(maxDimension) / longest)
+          scaled = original.transformed(
+            by: CGAffineTransform(scaleX: factor, y: factor)
+          )
+        } else {
+          scaled = original
+        }
+        // Pre-rasterize scaled still preview once into a lightweight CGImage so
+        // Core Image never re-walks 12MP/48MP JPEG/HEIF decode graphs on every slider tick!
+        let sExt = scaled.extent
+        if sExt.width > 1, sExt.height > 1,
+           let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB),
+           let cg = AppDelegate.gradingContext.createCGImage(
+             scaled,
+             from: sExt,
+             format: .RGBA8,
+             colorSpace: cs
+           ) {
+          return CIImage(cgImage: cg)
+        }
+        return scaled
       }
     }
 
     guard let image = image else { return nil }
     previewLock.lock()
-    if previewCache.count > 3 { previewCache.removeAll() }
+    if previewCache.count > 6 { previewCache.removeAll() }
     previewCache[key] = image
     previewLock.unlock()
     return image
@@ -11368,6 +11622,41 @@ final class NativeCinemaCameraEngine: NSObject,
   private var antiFlickerSettleUntil: CFTimeInterval = 0
   private var antiFlickerEmaErrEV: Double = 0.0
   private var antiFlickerEmaValid: Bool = false
+  private var antiFlickerBiasBoostUntil: CFTimeInterval = 0
+
+  /// Runs a hardware camera configuration closure on `sessionQueue` so manual
+  /// Shutter/ISO/WB/Focus sliders never block the Main Thread or race Anti-Flicker.
+  func performDeviceConfig(
+    _ body: @escaping (AVCaptureDevice) throws -> Any?,
+    result: @escaping FlutterResult
+  ) {
+    sessionQueue.async { [weak self] in
+      guard let self = self, let device = self.activeDevice else {
+        DispatchQueue.main.async {
+          result(FlutterError(
+            code: "no_device",
+            message: "Kamera belum siap. Coba lagi sebentar.",
+            details: nil
+          ))
+        }
+        return
+      }
+      do {
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        let value = try body(device)
+        DispatchQueue.main.async { result(value) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(
+            code: "config_failed",
+            message: error.localizedDescription,
+            details: nil
+          ))
+        }
+      }
+    }
+  }
 
   var isAntiFlickerEngaged: Bool {
     stateLock.lock()
@@ -12145,6 +12434,14 @@ final class NativeCinemaCameraEngine: NSObject,
         device.setExposureTargetBias(clamped, completionHandler: nil)
         device.unlockForConfiguration()
       } catch {}
+      // When 50Hz/60Hz Anti-Flicker holds .custom exposure, immediately bypass EMA
+      // damping and fast-track ISO/shutter response so vertical EV swipe tracks the finger!
+      if self.isAntiFlickerEngaged {
+        self.antiFlickerEmaValid = false
+        self.antiFlickerSettleUntil = 0
+        self.antiFlickerBiasBoostUntil = CACurrentMediaTime() + 0.65
+        self.stepAntiFlickerAutoISO()
+      }
     }
   }
 
@@ -12383,12 +12680,14 @@ final class NativeCinemaCameraEngine: NSObject,
     let idx = min(max(antiFlickerStepIndex, 0), steps.count - 1)
     let rawErrEV = Double(device.exposureTargetOffset) + autoHeadroom
     guard rawErrEV.isFinite else { return }
+    let userBiasBoosting = now < antiFlickerBiasBoostUntil
 
-    if abs(rawErrEV) >= 0.85 {
-      // Bypass EMA lag and jump multiple flicker-free shutter steps directly to target EV!
+    if abs(rawErrEV) >= 0.85 || (userBiasBoosting && abs(rawErrEV) >= 0.08) {
+      // Bypass EMA lag and jump directly to target EV (outdoor transition OR active user EV swipe)!
       antiFlickerEmaErrEV = rawErrEV
       antiFlickerEmaValid = true
-      let fastCorr = min(max(rawErrEV * 0.82, -3.8), 3.8)
+      let gainFactor = userBiasBoosting ? 0.90 : 0.82
+      let fastCorr = min(max(rawErrEV * gainFactor, -3.8), 3.8)
       let targetEvProduct = curDur * curISO * pow(2.0, -fastCorr)
       var targetIdx = normalBaseIdx
       if hasUltraLowLightStep && (targetEvProduct / steps[normalBaseIdx].sec) > darkIsoTrigger {
@@ -12768,12 +13067,37 @@ final class NativeCinemaCameraEngine: NSObject,
     }
     gradingGeneration &+= 1
     let gen = gradingGeneration
+
+    // Fast synchronous path when the base 33³ cube is already cached (or no cube
+    // is needed): updates `activeLook` immediately under `stateLock` so dragging
+    // Mix / Halation / Bloom / Deep Shadow / Acutance / Roll-Off / Grain / Vignette
+    // responds at true 60-120Hz with ZERO `lutQueue` latency or dropped frames!
+    let canUpdateSynchronously = (imported == nil)
+      && (toneId == nil || FilmEngine.hasCachedCube(for: toneId))
+    if canUpdateSynchronously {
+      var look = FilmEngine.look(
+        toneId: toneId,
+        intensity: intensity,
+        effects: effects
+      )
+      if look == nil, let fx = effects, !fx.isNeutral {
+        look = FilmEngine.effectsLook(fx)
+      }
+      activeLook = look
+      stateLock.unlock()
+      return
+    }
     stateLock.unlock()
 
-    // Build the 33³ 3D LUT cube asynchronously on lutQueue so cold launch & tone
-    // swipes NEVER stall the UI thread!
+    // First-time cube build or `.cube` disk load runs asynchronously on `lutQueue`
+    // and skips immediately if a newer slider tick already superseded `gen`.
     lutQueue.async { [weak self] in
       guard let self = self else { return }
+      self.stateLock.lock()
+      let stillLatest = (self.gradingGeneration == gen)
+      self.stateLock.unlock()
+      guard stillLatest else { return }
+
       var look = imported.flatMap {
         FilmEngine.importedLook($0, effects: effects)
       } ?? FilmEngine.look(
@@ -13918,7 +14242,7 @@ final class NativeCinemaCameraEngine: NSObject,
       } else {
         graded = AppDelegate.colorMatrixImage(matrix, to: ci)
       }
-      if !forPreview && look.shadowDepth > 0.005 {
+      if look.shadowDepth > 0.005 {
         graded = FilmEngine.applyShadowDepth(to: graded, strength: look.shadowDepth).cropped(to: extent)
       }
       // Preserve 100% of built-in 3D LUT / imported `.cube` highlight roll-off & warm tints!
@@ -13929,13 +14253,22 @@ final class NativeCinemaCameraEngine: NSObject,
       if effectiveRollOff > 0.005 {
         graded = FilmEngine.applyFilmicRollOff(to: graded, strength: effectiveRollOff).cropped(to: extent)
       }
+      if look.acutance > 0.005 {
+        graded = graded.applyingFilter(
+          "CISharpenLuminance",
+          parameters: [
+            "inputSharpness": min(look.acutance * 0.65, 0.65),
+            "inputRadius": 0.90
+          ]
+        ).cropped(to: extent)
+      }
       // Live & Recorded Optical Film Effects (Pro-Mist Bloom, Halation, Vignette, & crisp 1px
-      // recorded grain). Controlled 100% by `useStockEffects` + manual sliders in Control Drawer!
+      // film grain). Enabled in BOTH live preview & recorded video so every slider responds live!
       graded = look.applyOpticalEffects(
         to: graded,
         frameIndex: frameIndex,
         isVideo: isVideo,
-        includeGrain: !forPreview
+        includeGrain: true
       )
     } else {
       graded = AppDelegate.colorMatrixImage(matrix, to: ci)

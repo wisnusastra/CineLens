@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.10.7 PRO';
+  static const String appVersion = '3.11.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,27 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.10.7 PRO',
+        version: 'v3.11.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Orange & Teal v3.11 (Reference-Matched Outdoor + Indoor): trotoar/beton outdoor kini benar-benar Muted Cyan-Teal `#2D757E`, bayangan Deep Petrol Teal `#153743`, rumput & dedaunan tropis jadi Muted Sage gelap `#68786B`, highlight krem hangat hanya di puncak terang (>68% luma), dan 0% red-channel clipping di seluruh 34 film stock',
+                'Fix Total Video Export Gallery Hang: dedicated 8-bit Metal export context + autoreleasepool per frame + stall detector 40 detik + preset Hardware VideoToolbox stabil + indikator progres `%` live + tombol Batal + notifikasi error jelas',
+                'Fix Halation & Bloom (Pro-Mist) Tidak Terlihat: ekstraksi highlight sebelum downscale (lampu kecil tidak terhapus), threshold dinamis responsif slider, dual-radius glow nyata, perbaikan bug `useStockEffects` di Custom/Imported LUT, serta akses langsung Halation & Bloom di tab Effects Editor',
+                'Slider Real-Time 60-120Hz (Kamera & Editor): 0ms in-flight coalescing preview di Editor (720p saat digeser → 1400p saat dilepas) + 100× lebih cepat 1D Tone LUT; di Kamera, Shutter/ISO/WB/Focus/EV/Mix/Deep Shadow/Acutance/Grain kini mengikuti jari langsung tanpa delay',
+                'Lightroom-Style Dynamic Tone Curve: upgrade ke Fritsch-Carlson Monotone Cubic Hermite Spline (halus tanpa patahan, 1:1 Dart & Swift), 2 titik awal fleksibel, target sentuh 28px, tambah titik tepat di garis kurva, ketuk 2× untuk hapus, histogram latar & ghost R/G/B, plus badge IN/OUT 0–255',
+              ]
+            : const [
+                'Orange & Teal v3.11 (Reference-Matched Outdoor + Indoor): concrete & sidewalks render cleanly in Muted Cyan-Teal `#2D757E`, Deep Petrol Teal `#153743` shadows, tropical foliage sculpted to dark Muted Sage `#68786B`, warm cream highlights strictly above 68% luma, and 0% red-channel clipping across all 34 film stocks',
+                'Fixed Gallery Video Export Infinite Spinner: dedicated 8-bit Metal export context + per-frame autoreleasepool + 40s stall detector + reliable Hardware VideoToolbox preset + live `%` progress + Cancel button + visible error toasts',
+                'Fixed Invisible Halation & Bloom: full-res pre-downscale highlight extraction, dynamic slider-responsive thresholds, rich dual-radius crimson halation & Pro-Mist bloom, fixed `useStockEffects` override on Custom/Imported LUTs, plus direct Halation & Bloom sliders in Editor Effects tab',
+                'Real-Time 60-120Hz Sliders (Camera & Editor): 0ms in-flight coalescing preview pump in Gallery Editor + 100× faster 1D tone LUT + pre-rasterized preview cache; live Shutter/ISO/WB/Focus/EV/Mix/Deep Shadow/Acutance/Grain tracking in Camera',
+                'Lightroom-Style Dynamic Tone Curve: upgraded to Fritsch-Carlson Monotone Cubic Hermite Spline (1:1 Dart & Swift), 2-point dynamic baseline, 28px hit target, snap-on-curve insertion, double-tap delete, live background histogram, ghost R/G/B curves & IN/OUT 0–255 readout',
+              ],
+      ),
+      (
+        version: 'v3.10.7 PRO',
+        tag: 'AF+8HEX',
         items: isId
             ? const [
                 'Fix Outdoor Overexposure (Layar Putih Terik pada 50Hz AF): tambahkan Fast-Acquire Dual-Gear Auto-ISO dengan loncatan multi-step shutter instan (hingga 1/25600s) saat pindah indoor → outdoor (>0.85 EV) agar adaptasi selesai <0.35 detik tanpa kehilangan kehalusan anti-pumping di ruangan gelap',

@@ -107,17 +107,28 @@ void main() {
   });
 
   group('sampleCurve', () {
-    test('interpolates linearly between points', () {
+    test('uses smooth Fritsch-Carlson monotone cubic spline without overshoot', () {
       const points = <CurvePoint>[
         CurvePoint(0, 0),
         CurvePoint(0.5, 0.75),
         CurvePoint(1, 1),
       ];
 
-      expect(sampleCurve(points, 0.25), closeTo(0.375, 0.0001));
+      expect(sampleCurve(points, 0.0), closeTo(0.0, 0.0001));
+      expect(sampleCurve(points, 0.25), closeTo(0.40625, 0.0005));
       expect(sampleCurve(points, 0.5), closeTo(0.75, 0.0001));
+      expect(sampleCurve(points, 0.75), greaterThan(0.75));
+      expect(sampleCurve(points, 0.75), lessThan(1.0));
       expect(sampleCurve(points, 1.5), 1);
       expect(sampleCurve(points, -1), 0);
+
+      // Strictly monotonic on increasing control points (zero ringing)
+      var prev = -1.0;
+      for (var i = 0; i <= 50; i++) {
+        final y = sampleCurve(points, i / 50.0);
+        expect(y, greaterThanOrEqualTo(prev - 1e-9));
+        prev = y;
+      }
     });
 
     test('an empty curve is the identity line', () {

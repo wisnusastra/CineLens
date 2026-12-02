@@ -146,27 +146,37 @@ class FilmLookSection extends StatelessWidget {
                 _FilmSlider(
                   label: 'GRAIN',
                   value: look.grain,
-                  onChanged: (value) => apply(look.copyWith(grain: value)),
+                  onChanged: (value) => apply(
+                    look.copyWith(grain: value, useStockEffects: false),
+                  ),
                 ),
                 _FilmSlider(
                   label: 'UKURAN GRAIN',
                   value: look.grainSize,
-                  onChanged: (value) => apply(look.copyWith(grainSize: value)),
+                  onChanged: (value) => apply(
+                    look.copyWith(grainSize: value, useStockEffects: false),
+                  ),
                 ),
                 _FilmSlider(
                   label: 'HALATION',
                   value: look.halation,
-                  onChanged: (value) => apply(look.copyWith(halation: value)),
+                  onChanged: (value) => apply(
+                    look.copyWith(halation: value, useStockEffects: false),
+                  ),
                 ),
                 _FilmSlider(
                   label: 'BLOOM',
                   value: look.bloom,
-                  onChanged: (value) => apply(look.copyWith(bloom: value)),
+                  onChanged: (value) => apply(
+                    look.copyWith(bloom: value, useStockEffects: false),
+                  ),
                 ),
                 _FilmSlider(
                   label: 'VIGNETTE',
                   value: look.vignette,
-                  onChanged: (value) => apply(look.copyWith(vignette: value)),
+                  onChanged: (value) => apply(
+                    look.copyWith(vignette: value, useStockEffects: false),
+                  ),
                 ),
               ],
               Align(

@@ -2,7 +2,7 @@
 """
 CineLens Commercial 33x33x33 .cube 3D LUT Pack Exporter
 -----------------------------------------------------
-Parses all 33 authentic FilmEngine stocks directly from ios/Runner/AppDelegate.swift
+Parses all 34 authentic FilmEngine stocks directly from ios/Runner/AppDelegate.swift
 and executes the exact Swift color science (linear dye crosstalk, per-channel S-curve,
 highlight/shadow desaturation, shadow/highlight tints, 3D hue compression + skin recovery,
 and black/white print point) to export studio-grade 33x33x33 .cube files compatible with:
@@ -167,18 +167,19 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
     skin_keep = 0.0
 
     if profile == "teal_orange":
-        orig_chroma = smoothstep(0.08, 0.30, s0)
-        sh_mask = 1.0 - smoothstep(0.08, 0.42, luma)
+        orig_chroma = smoothstep(0.07, 0.26, s0)
+        sh_mask = 1.0 - smoothstep(0.08, 0.45, luma)
+        hl_mask_ot = smoothstep(0.60, 0.95, luma)
         cool_zone = hue_bell(h0, 206.0, 82.0) * orig_chroma
-        green_zone = hue_bell(h0, 114.0, 44.0) * orig_chroma * (1.0 - warm_light_orig)
-        warm_accent = hue_bell(h0, 30.0, 38.0) * orig_chroma * (1.0 - 0.72 * skin_orig)
-        cool_target = 187.0 + 9.0 * sh_mask
-        warm_target = 23.0 * sh_mask + (28.0 + 9.0 * hl_mask) * (1.0 - sh_mask)
-        h += shortest_hue_delta(h, cool_target) * 0.70 * cool_zone
-        h += shortest_hue_delta(h, 131.0) * 0.55 * green_zone
-        h += shortest_hue_delta(h, warm_target) * (0.58 * warm_accent + 0.48 * warm_light_orig)
-        s = min(max(s * (1.0 + 0.16 * cool_zone + 0.22 * (warm_accent + warm_light_orig) - 0.46 * green_zone), 0.0), 1.0)
-        v = min(max(v * (1.0 - 0.06 * cool_zone - 0.16 * green_zone - 0.04 * warm_accent), 0.0), 1.0)
+        green_zone = hue_bell(h0, 96.0, 56.0) * orig_chroma * (1.0 - warm_light_orig) * (1.0 - 0.85 * skin_orig)
+        warm_accent = hue_bell(h0, 24.0, 32.0) * orig_chroma * (1.0 - 0.72 * skin_orig)
+        cool_target = 186.0 + 10.0 * sh_mask
+        warm_target = 23.0 * sh_mask + (27.0 + 8.0 * hl_mask_ot) * (1.0 - sh_mask)
+        h += shortest_hue_delta(h, cool_target) * 0.72 * cool_zone
+        h += shortest_hue_delta(h, 150.0) * 0.62 * green_zone
+        h += shortest_hue_delta(h, warm_target) * (0.62 * warm_accent + 0.52 * warm_light_orig)
+        s = min(max(s * (1.0 + 0.20 * cool_zone + 0.26 * (warm_accent + warm_light_orig) - 0.44 * green_zone), 0.0), 1.0)
+        v = min(max(v * (1.0 - 0.06 * cool_zone - 0.22 * green_zone - 0.04 * warm_accent), 0.0), 1.0)
         skin_keep = 0.68
     elif profile == "metro_teal":
         cool_zone = hue_bell(h, 195.0, 108.0)
@@ -231,15 +232,21 @@ def apply_hue_profile(r, g, b, orig_r, orig_g, orig_b, luma, profile):
     nr, ng, nb = hsv_to_rgb(h, s, v)
 
     if profile == "teal_orange":
-        warm_sh_keep = hue_bell(h0, 26.0, 34.0) * smoothstep(0.14, 0.40, s0)
-        petrol_w = smoothstep(0.04, 0.18, luma) * (1.0 - smoothstep(0.18, 0.44, luma)) * (1.0 - 0.75 * warm_sh_keep) * 0.34
-        nr = nr * (1.0 - petrol_w) + (nr * 0.54) * petrol_w
-        ng = ng * (1.0 - petrol_w) + (ng * 1.06) * petrol_w
-        nb = nb * (1.0 - petrol_w) + (nb * 1.24) * petrol_w
-        cream_w = smoothstep(0.55, 1.0, luma)
-        nr = nr * (1.0 - 0.02 * cream_w) + 0.020 * cream_w
-        ng = ng * (1.0 - 0.06 * cream_w) + 0.008 * cream_w
-        nb = nb * (1.0 - 0.14 * cream_w) - 0.028 * cream_w
+        warm_protect = hue_bell(h0, 28.0, 34.0) * smoothstep(0.12, 0.36, s0)
+        teal_mid_w = (
+            smoothstep(0.05, 0.16, luma)
+            * (1.0 - smoothstep(0.45, 0.74, luma))
+            * (1.0 - 0.85 * warm_protect)
+            * (1.0 - 0.70 * skin_orig)
+            * 0.30
+        )
+        nr = nr * (1.0 - teal_mid_w) + (nr * 0.62) * teal_mid_w
+        ng = ng * (1.0 - teal_mid_w) + (ng * 1.04) * teal_mid_w
+        nb = nb * (1.0 - teal_mid_w) + (nb * 1.18) * teal_mid_w
+        cream_w = smoothstep(0.68, 1.0, luma)
+        nr = nr * (1.0 - 0.01 * cream_w) + 0.022 * cream_w
+        ng = ng * (1.0 - 0.03 * cream_w) + 0.008 * cream_w
+        nb = nb * (1.0 - 0.12 * cream_w) - 0.018 * cream_w
 
     if profile == "nocturne_200t":
         orig_luma = 0.2126 * orig_r + 0.7152 * orig_g + 0.0722 * orig_b
@@ -306,9 +313,12 @@ def film_color(r: float, g: float, b: float, p: dict):
 
     sw = (1.0 - luma) * (1.0 - luma)
     hw = luma * luma
-    out_r += p["shadowTint"][0] * sw + p["hlTint"][0] * hw
-    out_g += p["shadowTint"][1] * sw + p["hlTint"][1] * hw
-    out_b += p["shadowTint"][2] * sw + p["hlTint"][2] * hw
+    def apply_tint(val, st, ht):
+        s_delta = st * sw * (min(max(val, 0.0) / 0.12, 1.0) if st < 0.0 else 1.0)
+        return val + s_delta + ht * hw
+    out_r = apply_tint(out_r, p["shadowTint"][0], p["hlTint"][0])
+    out_g = apply_tint(out_g, p["shadowTint"][1], p["hlTint"][1])
+    out_b = apply_tint(out_b, p["shadowTint"][2], p["hlTint"][2])
 
     if p["hueProfile"] is not None:
         out_r, out_g, out_b = apply_hue_profile(
@@ -394,7 +404,7 @@ def write_cube(path: Path, title: str, params: dict, size: int = 33):
 def main():
     stocks = parse_swift_stocks()
     print(f"Parsed {len(stocks)} authentic CineLens stocks from AppDelegate.swift")
-    assert len(stocks) >= 33, f"Expected >= 33 stocks, got {len(stocks)}"
+    assert len(stocks) >= 34, f"Expected >= 34 stocks, got {len(stocks)}"
 
     exported = []
     for sid, params in stocks.items():
@@ -413,7 +423,7 @@ def main():
 ============================================================
 
 Terima kasih sudah mendukung CineLens!
-Paket ini berisi 33 file .cube 3D LUT resolusi studio (33x33x33)
+Paket ini berisi 34 file .cube 3D LUT resolusi studio (33x33x33)
 yang dirender langsung dari mesin color science CineLens PRO.
 
 Kompatibel 100% dengan:

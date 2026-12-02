@@ -372,6 +372,11 @@ class TactileRulerSlider extends StatelessWidget {
 
               return GestureDetector(
                 behavior: HitTestBehavior.opaque,
+                onTapDown: (d) {
+                  if (!enabled) return;
+                  if (haptics) HapticFeedback.selectionClick();
+                  updateFromDx(d.localPosition.dx);
+                },
                 onHorizontalDragStart: (d) {
                   if (!enabled) return;
                   if (haptics) HapticFeedback.selectionClick();

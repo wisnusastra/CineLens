@@ -782,7 +782,8 @@ class CinemaCameraRepository {
 
   Future<void> saveVideoToGallery(String videoPath) async {
     await _ensureGalleryPermission();
-    await Gal.putVideo(videoPath, album: AppConstants.albumName);
+    await Gal.putVideo(videoPath, album: AppConstants.albumName)
+        .timeout(const Duration(seconds: 45));
   }
 
   /// Receives the stabilisation status that the native capture pipeline

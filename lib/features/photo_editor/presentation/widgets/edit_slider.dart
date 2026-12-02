@@ -15,6 +15,8 @@ class EditSlider extends StatelessWidget {
   final double min;
   final double max;
   final ValueChanged<double> onChanged;
+  final ValueChanged<double>? onChangeStart;
+  final ValueChanged<double>? onChangeEnd;
   final String Function(double value) format;
   final double resetValue;
   final Color? accent;
@@ -25,6 +27,8 @@ class EditSlider extends StatelessWidget {
     required this.value,
     required this.onChanged,
     required this.format,
+    this.onChangeStart,
+    this.onChangeEnd,
     this.min = -1,
     this.max = 1,
     this.resetValue = 0,
@@ -44,7 +48,10 @@ class EditSlider extends StatelessWidget {
               Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
-                  onDoubleTap: () => onChanged(resetValue),
+                  onDoubleTap: () {
+                    onChanged(resetValue);
+                    onChangeEnd?.call(resetValue);
+                  },
                   child: Text(
                     label,
                     style: const TextStyle(
@@ -86,6 +93,8 @@ class EditSlider extends StatelessWidget {
                 min: min,
                 max: max,
                 onChanged: onChanged,
+                onChangeStart: onChangeStart,
+                onChangeEnd: onChangeEnd,
               ),
             ),
           ),

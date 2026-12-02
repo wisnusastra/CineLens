@@ -75,6 +75,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// coalesced so the device is not locked for configuration on every tick.
   Timer? _manualSyncTimer;
   Future<void> Function()? _pendingManualSync;
+  Timer? _evBiasTimer;
+  double? _pendingEvBias;
+  Timer? _lookSaveTimer;
+  Timer? _prefsSaveTimer;
 
   @override
   Future<CinemaCameraState> build() async {
@@ -85,6 +89,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       _focusIndicatorTimer?.cancel();
       _recordingTimer?.cancel();
       _manualSyncTimer?.cancel();
+      _evBiasTimer?.cancel();
+      _lookSaveTimer?.cancel();
+      _prefsSaveTimer?.cancel();
       horizonNotifier.dispose();
       audioPeakNotifier.dispose();
       liveScopeNotifier.dispose();
@@ -553,11 +560,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
   }
 
-  /// Updates the shutter/ISO readout while the slider is dragged.
-  ///
-  /// The device is only reconfigured by [commitManualExposure] on release:
-  /// locking an `AVCaptureDevice` ten times per second makes the preview stutter,
-  /// and exposure changes are not something the operator can judge mid-drag.
+  /// Updates shutter/ISO readout AND streams live coalesced hardware updates
+  /// (~22Hz on `sessionQueue`) while dragging so exposure tracks the finger in
+  /// real time; [commitManualExposure] flushes the exact final value on release.
   void previewManualExposure({double? shutterSeconds, double? iso}) {
     final current = state.valueOrNull;
     if (current == null) return;
@@ -578,10 +583,23 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         iso: nextIso,
       ),
     );
+    _queueManualSync(() async {
+      final latest = state.valueOrNull;
+      if (_disposed || latest == null || !latest.manualExposureEnabled) return;
+      await _runProAction(
+        () => ref.read(cinemaCameraRepositoryProvider).setManualExposure(
+              shutterSeconds: latest.shutterSeconds,
+              iso: latest.iso,
+            ),
+      );
+    });
   }
 
-  /// Pushes the previewed shutter/ISO pair to the sensor.
+  /// Pushes the final shutter/ISO pair immediately on finger release.
   Future<void> commitManualExposure() async {
+    _manualSyncTimer?.cancel();
+    _manualSyncTimer = null;
+    _pendingManualSync = null;
     final current = state.valueOrNull;
     if (current == null) return;
 
@@ -637,10 +655,25 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         whiteBalanceTint: nextTint,
       ),
     );
+    _queueManualSync(() async {
+      final latest = state.valueOrNull;
+      if (_disposed || latest == null || !latest.manualWhiteBalanceEnabled) {
+        return;
+      }
+      await _runProAction(
+        () => ref.read(cinemaCameraRepositoryProvider).setManualWhiteBalance(
+              kelvin: latest.whiteBalanceKelvin,
+              tint: latest.whiteBalanceTint,
+            ),
+      );
+    });
   }
 
-  /// Pushes the previewed Kelvin/tint pair to the sensor.
+  /// Pushes the final Kelvin/tint pair immediately on finger release.
   Future<void> commitManualWhiteBalance() async {
+    _manualSyncTimer?.cancel();
+    _manualSyncTimer = null;
+    _pendingManualSync = null;
     final current = state.valueOrNull;
     if (current == null) return;
 
@@ -691,11 +724,27 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
     _queueManualSync(
       () async {
-        if (_disposed || state.valueOrNull?.manualFocusEnabled != true) return;
+        final latest = state.valueOrNull;
+        if (_disposed || latest == null || !latest.manualFocusEnabled) return;
         await _runProAction(
-          () => ref.read(cinemaCameraRepositoryProvider).setManualFocus(next),
+          () => ref
+              .read(cinemaCameraRepositoryProvider)
+              .setManualFocus(latest.focusPosition),
         );
       },
+    );
+  }
+
+  Future<void> commitManualFocus() async {
+    _manualSyncTimer?.cancel();
+    _manualSyncTimer = null;
+    _pendingManualSync = null;
+    final current = state.valueOrNull;
+    if (current == null || !current.manualFocusEnabled) return;
+    await _runProAction(
+      () => ref
+          .read(cinemaCameraRepositoryProvider)
+          .setManualFocus(current.focusPosition),
     );
   }
 
@@ -751,19 +800,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   // ------------------------------------------------------------- film look
 
-  /// Updates the film emulation strengths (grain, halation, bloom, vignette).
-  ///
-  /// Nothing is sent to the native side here: the parameters ride along with
-  /// the next capture, so dragging a slider never reconfigures the camera.
+  /// Updates the film emulation strengths (grain, halation, bloom, vignette)
+  /// immediately on Metal preview while debouncing SharedPreferences disk I/O.
   void setFilmLook(FilmLook look) {
     final current = state.valueOrNull;
     if (current == null) return;
     final next = current.copyWith(filmLook: look);
     state = AsyncData(next);
     _syncLiveMetalIfActive(next);
-    unawaited(
-      ref.read(cinemaCameraRepositoryProvider).saveFilmLook(look),
-    );
+    _lookSaveTimer?.cancel();
+    _lookSaveTimer = Timer(const Duration(milliseconds: 350), () {
+      if (_disposed) return;
+      final latest = state.valueOrNull?.filmLook ?? look;
+      unawaited(ref.read(cinemaCameraRepositoryProvider).saveFilmLook(latest));
+    });
   }
 
   void setFrameFormat(CameraFrameFormat format) {
@@ -1147,17 +1197,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     return imported.length;
   }
 
-  /// Coalesces slider callbacks into a single native call.
+  /// Leading+trailing coalescer (~45ms = 22Hz) so live Shutter/ISO/WB/Focus
+  /// sliders respond immediately on the first pixel moved AND track smoothly.
   void _queueManualSync(Future<void> Function() action) {
+    if (_manualSyncTimer == null) {
+      unawaited(action());
+      _manualSyncTimer = Timer(const Duration(milliseconds: 45), () {
+        _manualSyncTimer = null;
+        final pending = _pendingManualSync;
+        _pendingManualSync = null;
+        if (pending != null) _queueManualSync(pending);
+      });
+      return;
+    }
     _pendingManualSync = action;
-    if (_manualSyncTimer != null) return;
-
-    _manualSyncTimer = Timer(const Duration(milliseconds: 90), () {
-      _manualSyncTimer = null;
-      final pending = _pendingManualSync;
-      _pendingManualSync = null;
-      if (pending != null) unawaited(pending());
-    });
   }
 
   Future<void> _runProAction(Future<void> Function() action) async {
@@ -1405,10 +1458,18 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final next = current.copyWith(intensity: clamped, clearLiveDraft: true);
     state = AsyncData(next);
     _syncLiveMetalIfActive(next);
-    ref.read(cinemaCameraRepositoryProvider).savePreferences(
-          toneId: current.selectedTone.id,
-          intensity: clamped,
-        );
+    _prefsSaveTimer?.cancel();
+    _prefsSaveTimer = Timer(const Duration(milliseconds: 350), () {
+      if (_disposed) return;
+      final latest = state.valueOrNull;
+      if (latest == null) return;
+      unawaited(
+        ref.read(cinemaCameraRepositoryProvider).savePreferences(
+              toneId: latest.selectedTone.id,
+              intensity: latest.intensity,
+            ),
+      );
+    });
   }
 
   void updateLiveCustomDraft(CustomGradeParameters? draft) {
@@ -1602,11 +1663,27 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     if ((clamped - current.exposureOffset).abs() > 0.005) {
       state = AsyncData(current.copyWith(exposureOffset: clamped));
     }
-    unawaited(
-      ref
-          .read(cinemaCameraRepositoryProvider)
-          .nativeCameraSetExposureBias(clamped),
-    );
+    if (_evBiasTimer == null) {
+      unawaited(
+        ref
+            .read(cinemaCameraRepositoryProvider)
+            .nativeCameraSetExposureBias(clamped),
+      );
+      _evBiasTimer = Timer(const Duration(milliseconds: 33), () {
+        _evBiasTimer = null;
+        final pending = _pendingEvBias;
+        _pendingEvBias = null;
+        if (pending != null && !_disposed) {
+          unawaited(
+            ref
+                .read(cinemaCameraRepositoryProvider)
+                .nativeCameraSetExposureBias(pending),
+          );
+        }
+      });
+    } else {
+      _pendingEvBias = clamped;
+    }
   }
 
   Future<void> setFocusPoint(

@@ -380,6 +380,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           onToggleAuto: () =>
               notifier.setManualFocusEnabled(!state.manualFocusEnabled),
           onChanged: notifier.previewManualFocus,
+          onChangeEnd: notifier.commitManualFocus,
         ),
         const SizedBox(height: 10),
         // Anti-Flicker Shutter-Priority Selector (50Hz ID/EU/Asia | 60Hz US/JP | OFF)
@@ -673,27 +674,32 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           _CompactSliderRow(
             label: s.grain,
             value: look.grain,
-            onChanged: (v) => update(look.copyWith(grain: v)),
+            onChanged: (v) =>
+                update(look.copyWith(grain: v, useStockEffects: false)),
           ),
           _CompactSliderRow(
             label: s.grainSize,
             value: look.grainSize,
-            onChanged: (v) => update(look.copyWith(grainSize: v)),
+            onChanged: (v) =>
+                update(look.copyWith(grainSize: v, useStockEffects: false)),
           ),
           _CompactSliderRow(
             label: s.halation,
             value: look.halation,
-            onChanged: (v) => update(look.copyWith(halation: v)),
+            onChanged: (v) =>
+                update(look.copyWith(halation: v, useStockEffects: false)),
           ),
           _CompactSliderRow(
             label: s.bloom,
             value: look.bloom,
-            onChanged: (v) => update(look.copyWith(bloom: v)),
+            onChanged: (v) =>
+                update(look.copyWith(bloom: v, useStockEffects: false)),
           ),
           _CompactSliderRow(
             label: s.vignette,
             value: look.vignette,
-            onChanged: (v) => update(look.copyWith(vignette: v)),
+            onChanged: (v) =>
+                update(look.copyWith(vignette: v, useStockEffects: false)),
           ),
         ],
       ],

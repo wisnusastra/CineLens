@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:share_plus/share_plus.dart';
@@ -170,6 +171,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   Timer? _debounce;
   int _renderToken = 0;
+  bool _renderInFlight = false;
+  bool _needsAnotherRender = false;
+  bool _isInteractiveDrag = false;
+  bool _pendingFullQuality = false;
+  bool _exportCancelled = false;
   final TextEditingController _signatureController = TextEditingController();
 
   bool get _isVideo => widget.args.isVideo;
@@ -671,18 +677,59 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         (_stockEffects || _film.isNeutral);
   }
 
-  void _scheduleRender({bool recordUndo = true}) {
+  /// Instant 0ms in-flight coalescing preview pump:
+  /// - Fires an interactive 720px preview IMMEDIATELY (0ms delay) on the first tick.
+  /// - Coalesces rapid drag ticks into a single follow-up render the moment the
+  ///   in-flight frame returns (~15-30ms) so the image tracks the finger live!
+  /// - 220ms after the last change (or immediately on `onChangeEnd`), commits
+  ///   undo and renders one full-res 1400px frame + live scopes/histogram.
+  void _scheduleRender({bool recordUndo = true, bool immediateFull = false}) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 160), () {
+    if (immediateFull) {
       if (recordUndo) _commitPendingUndo();
-      _render();
+      _isInteractiveDrag = false;
+      _pendingFullQuality = true;
+      _pumpRender();
+      return;
+    }
+
+    _isInteractiveDrag = true;
+    _pendingFullQuality = false;
+    _pumpRender();
+
+    _debounce = Timer(const Duration(milliseconds: 220), () {
+      if (recordUndo) _commitPendingUndo();
+      _isInteractiveDrag = false;
+      _pendingFullQuality = true;
+      _pumpRender();
     });
+  }
+
+  void _beginInteractiveDrag() {
+    _isInteractiveDrag = true;
+    _debounce?.cancel();
+  }
+
+  void _endInteractiveDrag() {
+    _debounce?.cancel();
+    _commitPendingUndo();
+    _isInteractiveDrag = false;
+    _pendingFullQuality = true;
+    _pumpRender();
+  }
+
+  void _pumpRender() {
+    if (_renderInFlight) {
+      _needsAnotherRender = true;
+      return;
+    }
+    unawaited(_render(interactive: _isInteractiveDrag && !_pendingFullQuality));
   }
 
   void _update(PhotoEdit next, {bool immediateUndo = false}) {
     _captureUndoPoint(immediate: immediateUndo);
     setState(() => _edit = next);
-    _scheduleRender(recordUndo: !immediateUndo);
+    _scheduleRender(recordUndo: !immediateUndo, immediateFull: immediateUndo);
   }
 
   void _updateFilm(FilmLook next) {
@@ -691,44 +738,74 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     _scheduleRender();
   }
 
-  Future<void> _render() async {
+  Future<void> _render({bool interactive = false}) async {
     final original = _original;
     if (original == null) return;
 
+    _renderInFlight = true;
+    _needsAnotherRender = false;
+    if (!interactive) _pendingFullQuality = false;
+
     final token = ++_renderToken;
     if (_previewIsNeutral) {
+      _renderInFlight = false;
       setState(() {
         _preview = original;
         _rendering = false;
         _renderError = null;
       });
-      unawaited(_refreshHistogram(original));
+      if (!interactive) {
+        unawaited(_refreshHistogram(original));
+      }
+      if (_needsAnotherRender && mounted) _pumpRender();
       return;
     }
 
-    setState(() => _rendering = true);
+    if (!interactive && !_rendering) {
+      setState(() => _rendering = true);
+    }
     try {
       final repository = ref.read(photoEditorRepositoryProvider);
       final bytes = await repository.renderPreview(
         path: widget.args.path,
         isVideo: _isVideo,
         payload: _payload(),
-        maxDimension: 1400,
+        maxDimension: interactive ? 720 : 1400,
         timestampSeconds: _videoScrubSeconds,
+        quality: interactive ? 0.72 : 0.88,
       );
-      if (!mounted || token != _renderToken) return;
-      setState(() {
-        _preview = bytes;
-        _rendering = false;
-        _renderError = null;
-      });
-      unawaited(_refreshHistogram(bytes));
+      _renderInFlight = false;
+      if (!mounted) return;
+      if (token == _renderToken) {
+        setState(() {
+          _preview = bytes;
+          _rendering = false;
+          _renderError = null;
+        });
+        if (!interactive) {
+          unawaited(_refreshHistogram(bytes));
+        }
+      }
+    } on PlatformException catch (error) {
+      _renderInFlight = false;
+      if (error.code != 'superseded' && mounted && token == _renderToken) {
+        setState(() {
+          _rendering = false;
+          _renderError = _describe(error);
+        });
+      }
     } catch (error) {
-      if (!mounted || token != _renderToken) return;
-      setState(() {
-        _rendering = false;
-        _renderError = _describe(error);
-      });
+      _renderInFlight = false;
+      if (mounted && token == _renderToken) {
+        setState(() {
+          _rendering = false;
+          _renderError = _describe(error);
+        });
+      }
+    }
+
+    if (_needsAnotherRender && mounted) {
+      _pumpRender();
     }
   }
 
@@ -993,6 +1070,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   }) async {
     setState(() {
       _exporting = true;
+      _exportCancelled = false;
       _error = null;
     });
 
@@ -1055,10 +1133,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;
+      final wasCancelled = _exportCancelled;
+      final message = _describe(error);
       setState(() {
         _exporting = false;
-        _error = _describe(error);
+        _exportCancelled = false;
       });
+      _toast(wasCancelled ? 'Render video dibatalkan.' : 'Ekspor gagal: $message');
     }
   }
 
@@ -1931,9 +2012,28 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     ]);
   }
 
+  List<double>? _curveHistogramBins() {
+    final key = switch (_curveChannel) {
+      EditCurveChannel.rgb => 'luma',
+      EditCurveChannel.red => 'r',
+      EditCurveChannel.green => 'g',
+      EditCurveChannel.blue => 'b',
+    };
+    final raw = _scopes[key] ?? _scopes['luma'];
+    if (raw is! List) return null;
+    final bins = raw.whereType<num>().map((v) => v.toDouble()).toList();
+    return bins.length >= 8 ? bins : null;
+  }
+
   // ------------------------------------------------------------------ 1. CURVE
   Widget _buildCurveTab() {
     final points = _edit.curveFor(_curveChannel);
+    final ghosts = <EditCurveChannel, List<CurvePoint>>{
+      EditCurveChannel.rgb: _edit.curveRgb,
+      EditCurveChannel.red: _edit.curveRed,
+      EditCurveChannel.green: _edit.curveGreen,
+      EditCurveChannel.blue: _edit.curveBlue,
+    };
     return Column(
       children: [
         Padding(
@@ -1987,6 +2087,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
             child: ToneCurveEditor(
               points: points,
               channel: _curveChannel,
+              histogram: _curveHistogramBins(),
+              ghostCurves: ghosts,
+              onChangeStart: _beginInteractiveDrag,
+              onChangeEnd: _endInteractiveDrag,
               onChanged: (next) =>
                   _update(_edit.withCurve(_curveChannel, next)),
             ),
@@ -1995,7 +2099,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         const Padding(
           padding: EdgeInsets.only(bottom: 6),
           child: Text(
-            'Ketuk untuk tambah titik · geser untuk bentuk · tahan untuk hapus',
+            'Ketuk garis untuk tambah · geser untuk bentuk · ketuk 2× titik untuk hapus',
             style: TextStyle(color: AppTheme.textSecondary, fontSize: 9),
           ),
         ),
@@ -2942,6 +3046,31 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         format: EditValueFormat.percent,
         onChanged: (value) => _update(_edit.copyWith(fade: value)),
       ),
+      _sectionLabel('OPTIK FILM (HALATION & BLOOM)'),
+      EditSlider(
+        label: 'Halation (Red Glow)',
+        value: _film.halation,
+        min: 0,
+        max: 1,
+        resetValue: 0,
+        format: EditValueFormat.percent,
+        onChanged: (value) {
+          if (_stockEffects) _stockEffects = false;
+          _updateFilm(_film.copyWith(halation: value, useStockEffects: false));
+        },
+      ),
+      EditSlider(
+        label: 'Bloom (Pro-Mist)',
+        value: _film.bloom,
+        min: 0,
+        max: 1,
+        resetValue: 0,
+        format: EditValueFormat.percent,
+        onChanged: (value) {
+          if (_stockEffects) _stockEffects = false;
+          _updateFilm(_film.copyWith(bloom: value, useStockEffects: false));
+        },
+      ),
       _sectionLabel('VIGNETTE LENGKAP'),
       EditSlider(
         label: 'Vignette Amount',
@@ -3606,25 +3735,97 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   Widget _buildExportOverlay() {
     final s = AppStrings.of(context);
+    final progress = _isVideo
+        ? ref.watch(cinemaCameraProvider.select((st) => st.exportProgress))
+        : null;
+    final hasProgress = progress != null && progress > 0.01 && progress < 1.0;
+    final pct = hasProgress ? (progress * 100).round() : null;
+
     return Positioned.fill(
       child: ColoredBox(
-        color: Colors.black.withValues(alpha: 0.72),
+        color: Colors.black.withValues(alpha: 0.78),
         child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(color: AppTheme.cinemaAmber),
-              const SizedBox(height: 16),
-              Text(
-                _isVideo ? s.renderingVideo : s.renderingPhoto,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: AppTheme.textPrimary,
-                  fontSize: 12,
-                  height: 1.4,
+          child: Container(
+            width: 248,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141418),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasProgress)
+                  SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        CircularProgressIndicator(
+                          value: progress,
+                          strokeWidth: 3.5,
+                          backgroundColor: Colors.white.withValues(alpha: 0.14),
+                          color: AppTheme.cinemaAmber,
+                        ),
+                        Text(
+                          '$pct%',
+                          style: const TextStyle(
+                            color: AppTheme.cinemaAmber,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  const CircularProgressIndicator(color: AppTheme.cinemaAmber),
+                const SizedBox(height: 16),
+                Text(
+                  _isVideo
+                      ? (pct != null ? 'Merender video... $pct%' : s.renderingVideo)
+                      : s.renderingPhoto,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: AppTheme.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                  ),
                 ),
-              ),
-            ],
+                if (_isVideo) ...[
+                  const SizedBox(height: 14),
+                  TextButton(
+                    onPressed: () {
+                      _exportCancelled = true;
+                      unawaited(
+                        ref.read(photoEditorRepositoryProvider).cancelExport(),
+                      );
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 8,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.2),
+                        ),
+                      ),
+                    ),
+                    child: const Text(
+                      'Batal',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
