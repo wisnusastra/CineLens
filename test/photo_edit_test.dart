@@ -1,3 +1,5 @@
+import 'package:cinelens_ios/features/cinema_camera/domain/entities/film_look.dart';
+import 'package:cinelens_ios/features/photo_editor/data/edit_clipboard_store.dart';
 import 'package:cinelens_ios/features/photo_editor/domain/entities/photo_edit.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -312,6 +314,56 @@ void main() {
       expect(restored.masks, hasLength(1));
       expect(restored.masks.first.isAiMask, isTrue);
       expect(restored.masks.first.maskImagePath, '/tmp/ai_subject_mask.png');
+    });
+
+    test('CopiedEditSettings & MediaEditMemory survive JSON round-trip', () {
+      final edit = PhotoEdit.neutral.copyWith(
+        exposure: 0.45,
+        contrast: 0.25,
+        temperature: -0.15,
+      );
+      final film = FilmLook.neutral.copyWith(
+        useStockEffects: false,
+        halation: 0.55,
+        bloom: 0.40,
+      );
+      final copied = CopiedEditSettings(
+        edit: edit,
+        toneId: 'teal_orange',
+        toneIntensity: 0.85,
+        stockEffects: false,
+        film: film,
+      );
+      final restoredCopied = CopiedEditSettings.tryParse(copied.toJson());
+      expect(restoredCopied, isNotNull);
+      expect(restoredCopied!.toneId, 'teal_orange');
+      expect(restoredCopied.toneIntensity, closeTo(0.85, 0.001));
+      expect(restoredCopied.stockEffects, isFalse);
+      expect(restoredCopied.edit.exposure, closeTo(0.45, 0.001));
+      expect(restoredCopied.film.halation, closeTo(0.55, 0.001));
+      expect(restoredCopied.film.bloom, closeTo(0.40, 0.001));
+
+      final mem = MediaEditMemory(
+        originalFileName: 'photo_1700000.jpg',
+        isBakedOutput: true,
+        edit: edit,
+        toneId: 'teal_orange',
+        toneIntensity: 0.85,
+        stockEffects: false,
+        film: film,
+        updatedAtMs: 123456789,
+      );
+      final restoredMem = MediaEditMemory.tryParse(mem.toJson());
+      expect(restoredMem, isNotNull);
+      expect(restoredMem!.originalFileName, 'photo_1700000.jpg');
+      expect(restoredMem.isBakedOutput, isTrue);
+      expect(restoredMem.edit.contrast, closeTo(0.25, 0.001));
+      expect(restoredMem.updatedAtMs, 123456789);
+
+      expect(
+        EditClipboardStore.fileKey('/var/mobile/Containers/UUID/Documents/cinelens_gallery/video_99.mov'),
+        'video_99.mov',
+      );
     });
   });
 }

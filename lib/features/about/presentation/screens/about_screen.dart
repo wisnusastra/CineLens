@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.11.0 PRO';
+  static const String appVersion = '3.11.1 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.11.0 PRO',
+        version: 'v3.11.1 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Non-Destructive Edit Memory (Seperti Lightroom): setiap foto & video hasil edit (baik satuan maupun Batch Edit) kini menyimpan seluruh memori slider, Tone Curve, HSL, Color Grading, Film Tone, Halation & Bloom secara permanen — dibuka ulang setelah keluar aplikasi tetap menampilkan posisi slider aslinya tanpa double-grading',
+                'Persistent Copy/Paste Settings: tombol Copy Settings kini tersimpan permanen di memori perangkat sehingga tetap bisa langsung di-Paste (satuan maupun Batch Paste) meskipun aplikasi sudah ditutup dan dibuka ulang',
+                'Auto-Save Draft Edit: jika keluar aplikasi di tengah jalan sebelum sempat menekan Simpan, seluruh perubahan slider otomatis tersimpan dan kembali utuh saat media dibuka lagi',
+              ]
+            : const [
+                'Non-Destructive Per-Media Edit Memory (Lightroom-Style): every exported photo & video (single or Batch Edit) now remembers its full sliders, Tone Curve, HSL, Color Grading, Film Tone, Halation & Bloom + original source link across app restarts without double-grading',
+                'Persistent Copy/Paste Settings: Copy Settings is now persisted on disk so Paste Settings & Batch Paste remain available even after closing and reopening the app',
+                'Auto-Save Work-in-Progress Drafts: leaving or closing the app mid-edit automatically preserves your exact adjustments when reopening the media',
+              ],
+      ),
+      (
+        version: 'v3.11.0 PRO',
+        tag: 'OVERHAUL',
         items: isId
             ? const [
                 'Orange & Teal v3.11 (Reference-Matched Outdoor + Indoor): trotoar/beton outdoor kini benar-benar Muted Cyan-Teal `#2D757E`, bayangan Deep Petrol Teal `#153743`, rumput & dedaunan tropis jadi Muted Sage gelap `#68786B`, highlight krem hangat hanya di puncak terang (>68% luma), dan 0% red-channel clipping di seluruh 34 film stock',

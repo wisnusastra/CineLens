@@ -414,7 +414,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
     final presets = await EditClipboardStore.loadPresets();
     final tones = ref.read(cinemaCameraProvider).valueOrNull?.tones ??
         const <CinemaTone>[];
-    final clipboard = EditClipboardStore.clipboard;
+    final clipboard = await EditClipboardStore.loadClipboard();
     if (!mounted) return;
 
     final chosen = await showModalBottomSheet<
@@ -670,13 +670,23 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
           });
         }
         try {
+          final mem = MediaEditMemory(
+            originalFileName: EditClipboardStore.fileKey(item.path),
+            isBakedOutput: true,
+            edit: portableEdit,
+            toneId: toneId,
+            toneIntensity: toneIntensity,
+            stockEffects: stockEffects,
+            film: film ?? FilmLook.neutral,
+            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          );
           if (item.isVideo) {
             final exportedPath = await editorRepo.exportVideo(
               path: item.path,
               payload: payload,
               fps: 0,
             );
-            await camRepo.storeVideo(
+            final saved = await camRepo.storeVideo(
               sourcePath: exportedPath,
               toneId: toneId,
               toneName: toneLabel,
@@ -684,12 +694,13 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
               isAnamorphic:
                   portableEdit.cropAspect == '2.39:1' || item.isAnamorphic,
             );
+            await EditClipboardStore.saveMediaEdit(saved.path, mem);
           } else {
             final bytes = await editorRepo.exportPhoto(
               path: item.path,
               payload: payload,
             );
-            await camRepo.storePhoto(
+            final saved = await camRepo.storePhoto(
               jpegBytes: bytes,
               toneId: toneId,
               toneName: toneLabel,
@@ -697,6 +708,7 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
               isAnamorphic:
                   portableEdit.cropAspect == '2.39:1' || item.isAnamorphic,
             );
+            await EditClipboardStore.saveMediaEdit(saved.path, mem);
           }
           doneCount++;
         } catch (_) {

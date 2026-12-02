@@ -176,6 +176,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   bool _isInteractiveDrag = false;
   bool _pendingFullQuality = false;
   bool _exportCancelled = false;
+  late String _activeSourcePath;
+  bool _isBakedReedit = false;
+  MediaEditMemory? _orphanBakedMemory;
   final TextEditingController _signatureController = TextEditingController();
 
   bool get _isVideo => widget.args.isVideo;
@@ -183,9 +186,41 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   @override
   void initState() {
     super.initState();
+    _activeSourcePath = widget.args.path;
     _load();
     _loadPresets();
+    _hydrateClipboard();
     _loadSignature();
+  }
+
+  Future<void> _hydrateClipboard() async {
+    final loaded = await EditClipboardStore.loadClipboard();
+    if (loaded != null && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _persistDraftIfNeeded() {
+    if (_exporting || _isBakedReedit || _original == null) return;
+    if (_previewIsNeutral) {
+      unawaited(EditClipboardStore.clearMediaEdit(widget.args.path));
+      return;
+    }
+    unawaited(
+      EditClipboardStore.saveMediaEdit(
+        widget.args.path,
+        MediaEditMemory(
+          originalFileName: EditClipboardStore.fileKey(_activeSourcePath),
+          isBakedOutput: false,
+          edit: _edit,
+          toneId: _toneId,
+          toneIntensity: _toneIntensity,
+          stockEffects: _stockEffects,
+          film: _film,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      ),
+    );
   }
 
   Future<void> _loadSignature() async {
@@ -201,6 +236,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   @override
   void dispose() {
+    _persistDraftIfNeeded();
     _debounce?.cancel();
     _scrubDebounce?.cancel();
     _signatureController.dispose();
@@ -322,9 +358,46 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   Future<void> _load() async {
     try {
+      final saved = await EditClipboardStore.loadMediaEdit(widget.args.path);
+      var shouldRenderRestored = false;
+      if (saved != null) {
+        if (!saved.isBakedOutput) {
+          _activeSourcePath = widget.args.path;
+          _isBakedReedit = false;
+          _edit = saved.edit;
+          _toneId = saved.toneId;
+          _toneIntensity = saved.toneIntensity;
+          _stockEffects = saved.stockEffects;
+          _film = saved.film;
+          _ensureValidSelectedMask();
+          _syncSignatureController();
+          shouldRenderRestored = true;
+        } else {
+          final origPath = EditClipboardStore.resolveSiblingPath(
+            widget.args.path,
+            saved.originalFileName,
+          );
+          if (origPath != null) {
+            _activeSourcePath = origPath;
+            _isBakedReedit = true;
+            _edit = saved.edit;
+            _toneId = saved.toneId;
+            _toneIntensity = saved.toneIntensity;
+            _stockEffects = saved.stockEffects;
+            _film = saved.film;
+            _ensureValidSelectedMask();
+            _syncSignatureController();
+            shouldRenderRestored = true;
+          } else {
+            _activeSourcePath = widget.args.path;
+            _orphanBakedMemory = saved;
+          }
+        }
+      }
+
       final repository = ref.read(photoEditorRepositoryProvider);
       final original = await repository.loadPreview(
-        path: widget.args.path,
+        path: _activeSourcePath,
         isVideo: _isVideo,
         maxDimension: 1400,
         timestampSeconds: _videoScrubSeconds,
@@ -336,7 +409,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         _loading = false;
         _error = null;
       });
-      unawaited(_refreshHistogram(original));
+      if (shouldRenderRestored && !_previewIsNeutral) {
+        unawaited(_render());
+      } else {
+        unawaited(_refreshHistogram(original));
+      }
       if (_isVideo) {
         unawaited(_loadVideoDuration());
       }
@@ -352,7 +429,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   Future<void> _loadVideoDuration() async {
     final meta = await ref
         .read(cinemaCameraRepositoryProvider)
-        .inspectMediaMetadata(widget.args.path, isVideo: true);
+        .inspectMediaMetadata(_activeSourcePath, isVideo: true);
     final dur = (meta['durationSeconds'] as num?)?.toDouble() ?? 0.0;
     if (mounted && dur > 0.2) {
       setState(() => _videoDurationSeconds = dur);
@@ -366,7 +443,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     _scrubDebounce = Timer(const Duration(milliseconds: 120), () async {
       try {
         final orig = await ref.read(photoEditorRepositoryProvider).loadPreview(
-              path: widget.args.path,
+              path: _activeSourcePath,
               isVideo: true,
               maxDimension: 1400,
               timestampSeconds: seconds,
@@ -385,7 +462,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       final maskPath = await ref
           .read(photoEditorRepositoryProvider)
           .generateAiMask(
-            path: widget.args.path,
+            path: _activeSourcePath,
             isVideo: _isVideo,
             target: target,
           );
@@ -604,7 +681,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     setState(() => _matchingColor = true);
     try {
       final result = await ref.read(photoEditorRepositoryProvider).matchColor(
-            sourcePath: widget.args.path,
+            sourcePath: _activeSourcePath,
             isVideo: _isVideo,
             referencePath: selected.path,
           );
@@ -689,6 +766,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       if (recordUndo) _commitPendingUndo();
       _isInteractiveDrag = false;
       _pendingFullQuality = true;
+      _persistDraftIfNeeded();
       _pumpRender();
       return;
     }
@@ -701,6 +779,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       if (recordUndo) _commitPendingUndo();
       _isInteractiveDrag = false;
       _pendingFullQuality = true;
+      _persistDraftIfNeeded();
       _pumpRender();
     });
   }
@@ -715,6 +794,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     _commitPendingUndo();
     _isInteractiveDrag = false;
     _pendingFullQuality = true;
+    _persistDraftIfNeeded();
     _pumpRender();
   }
 
@@ -767,7 +847,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     try {
       final repository = ref.read(photoEditorRepositoryProvider);
       final bytes = await repository.renderPreview(
-        path: widget.args.path,
+        path: _activeSourcePath,
         isVideo: _isVideo,
         payload: _payload(),
         maxDimension: interactive ? 720 : 1400,
@@ -814,7 +894,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     setState(() => _autoToning = true);
     try {
       final result = await ref.read(photoEditorRepositoryProvider).autoTone(
-            path: widget.args.path,
+            path: _activeSourcePath,
             isVideo: _isVideo,
           );
       if (!mounted) return;
@@ -853,6 +933,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   }
 
   void _copySettings() {
+    if (_previewIsNeutral && _orphanBakedMemory != null) {
+      EditClipboardStore.copy(_orphanBakedMemory!.toCopiedSettings());
+      _toast('Setelan edit tersimpan disalin (Copy Settings).');
+      return;
+    }
     EditClipboardStore.copy(
       CopiedEditSettings(
         edit: _portableEdit(_edit),
@@ -1084,9 +1169,20 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       final payload = _payload();
 
       final isAnamorphic = _edit.cropAspect == '2.39:1';
+      final origFileName = EditClipboardStore.fileKey(_activeSourcePath);
+      final memory = MediaEditMemory(
+        originalFileName: origFileName,
+        isBakedOutput: true,
+        edit: _edit,
+        toneId: _toneId,
+        toneIntensity: _toneIntensity,
+        stockEffects: _stockEffects,
+        film: _film,
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
       if (_isVideo) {
         final path = await repository.exportVideo(
-          path: widget.args.path,
+          path: _activeSourcePath,
           payload: payload,
           fps: 0,
         );
@@ -1097,6 +1193,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           intensity: _toneIntensity,
           isAnamorphic: isAnamorphic,
         );
+        await EditClipboardStore.saveMediaEdit(media.path, memory);
         if (toPhotos) {
           try {
             await camera.saveVideoToGallery(media.path);
@@ -1107,18 +1204,19 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       } else {
         final nativeSavesHeif10 = _edit.heif10Bit && socialPreset == 'none';
         final bytes = await repository.exportPhoto(
-          path: widget.args.path,
+          path: _activeSourcePath,
           payload: payload,
           socialPreset: socialPreset,
           saveToPhotos: toPhotos,
         );
-        await camera.storePhoto(
+        final media = await camera.storePhoto(
           jpegBytes: bytes,
           toneId: tone.id,
           toneName: toneName,
           intensity: _toneIntensity,
           isAnamorphic: isAnamorphic,
         );
+        await EditClipboardStore.saveMediaEdit(media.path, memory);
         // When native Swift already saved the 10-bit Display P3 `.heic` (with
         // automatic JPEG fallback), skip the duplicate 8-bit JPEG Photos save!
         if (toPhotos && !nativeSavesHeif10) {
@@ -1128,6 +1226,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
             // Never lose the edited still because Photos refused.
           }
         }
+      }
+      // Clear any temporary work-in-progress draft on the untouched original so
+      // the original stays clean while the exported copy owns the edit memory.
+      if (!_isBakedReedit) {
+        unawaited(EditClipboardStore.clearMediaEdit(widget.args.path));
       }
 
       unawaited(ref.read(cinemaCameraProvider.notifier).refreshLatestThumb());
@@ -1156,8 +1259,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       _selectedMaskId = null;
       _renderError = null;
     });
+    if (!_isBakedReedit) {
+      unawaited(EditClipboardStore.clearMediaEdit(widget.args.path));
+    }
     _syncSignatureController();
-    _scheduleRender(recordUndo: false);
+    _scheduleRender(recordUndo: false, immediateFull: true);
   }
 
   String _describe(Object error) {
