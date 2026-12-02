@@ -1068,6 +1068,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     required bool toPhotos,
     String socialPreset = 'none',
   }) async {
+    ref.read(cinemaCameraProvider.notifier).editorExportProgressNotifier.value =
+        null;
     setState(() {
       _exporting = true;
       _exportCancelled = false;
@@ -3735,97 +3737,116 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
 
   Widget _buildExportOverlay() {
     final s = AppStrings.of(context);
-    final progress = _isVideo
-        ? ref.watch(cinemaCameraProvider.select((st) => st.exportProgress))
-        : null;
-    final hasProgress = progress != null && progress > 0.01 && progress < 1.0;
-    final pct = hasProgress ? (progress * 100).round() : null;
+    final progressListenable =
+        ref.read(cinemaCameraProvider.notifier).editorExportProgressNotifier;
 
     return Positioned.fill(
       child: ColoredBox(
         color: Colors.black.withValues(alpha: 0.78),
         child: Center(
-          child: Container(
-            width: 248,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-            decoration: BoxDecoration(
-              color: const Color(0xFF141418),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (hasProgress)
-                  SizedBox(
-                    width: 48,
-                    height: 48,
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        CircularProgressIndicator(
-                          value: progress,
-                          strokeWidth: 3.5,
-                          backgroundColor: Colors.white.withValues(alpha: 0.14),
-                          color: AppTheme.cinemaAmber,
+          child: ValueListenableBuilder<double?>(
+            valueListenable: progressListenable,
+            builder: (context, rawProgress, _) {
+              final progress = _isVideo ? rawProgress : null;
+              final hasProgress =
+                  progress != null && progress > 0.01 && progress < 1.0;
+              final pct = hasProgress ? (progress * 100).round() : null;
+
+              return Container(
+                width: 248,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF141418),
+                  borderRadius: BorderRadius.circular(18),
+                  border:
+                      Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hasProgress)
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            CircularProgressIndicator(
+                              value: progress,
+                              strokeWidth: 3.5,
+                              backgroundColor:
+                                  Colors.white.withValues(alpha: 0.14),
+                              color: AppTheme.cinemaAmber,
+                            ),
+                            Text(
+                              '$pct%',
+                              style: const TextStyle(
+                                color: AppTheme.cinemaAmber,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
                         ),
-                        Text(
-                          '$pct%',
-                          style: const TextStyle(
-                            color: AppTheme.cinemaAmber,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                      )
+                    else
+                      const CircularProgressIndicator(
+                        color: AppTheme.cinemaAmber,
+                      ),
+                    const SizedBox(height: 16),
+                    Text(
+                      _isVideo
+                          ? (pct != null
+                              ? 'Merender video... $pct%'
+                              : s.renderingVideo)
+                          : s.renderingPhoto,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                      ),
+                    ),
+                    if (_isVideo) ...[
+                      const SizedBox(height: 14),
+                      TextButton(
+                        onPressed: () {
+                          _exportCancelled = true;
+                          unawaited(
+                            ref
+                                .read(photoEditorRepositoryProvider)
+                                .cancelExport(),
+                          );
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white70,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 8,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(20),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.2),
+                            ),
                           ),
                         ),
-                      ],
-                    ),
-                  )
-                else
-                  const CircularProgressIndicator(color: AppTheme.cinemaAmber),
-                const SizedBox(height: 16),
-                Text(
-                  _isVideo
-                      ? (pct != null ? 'Merender video... $pct%' : s.renderingVideo)
-                      : s.renderingPhoto,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppTheme.textPrimary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    height: 1.4,
-                  ),
-                ),
-                if (_isVideo) ...[
-                  const SizedBox(height: 14),
-                  TextButton(
-                    onPressed: () {
-                      _exportCancelled = true;
-                      unawaited(
-                        ref.read(photoEditorRepositoryProvider).cancelExport(),
-                      );
-                    },
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 8,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                        side: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.2),
+                        child: const Text(
+                          'Batal',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
-                    ),
-                    child: const Text(
-                      'Batal',
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+                    ],
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),

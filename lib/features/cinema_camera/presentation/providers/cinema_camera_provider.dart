@@ -70,6 +70,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       ValueNotifier<Map<String, dynamic>?>(null);
   final ValueNotifier<Duration> recordingDurationNotifier =
       ValueNotifier<Duration>(Duration.zero);
+  final ValueNotifier<double?> editorExportProgressNotifier =
+      ValueNotifier<double?>(null);
 
   /// Manual sliders emit dozens of values per second; the native call is
   /// coalesced so the device is not locked for configuration on every tick.
@@ -96,6 +98,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       audioPeakNotifier.dispose();
       liveScopeNotifier.dispose();
       recordingDurationNotifier.dispose();
+      editorExportProgressNotifier.dispose();
       unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraDispose());
     });
 
@@ -326,6 +329,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// Native export progress (0…1) from `AppDelegate.finishExport`.
   void _handleExportProgress(double progress) {
     if (_disposed) return;
+    editorExportProgressNotifier.value = progress;
     final current = state.valueOrNull;
     if (current == null || !current.isProcessingVideo) return;
     if (current.videoProcessingProgress != null &&
