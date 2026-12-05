@@ -173,6 +173,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       'position': 'back',
       'hiRes48MP': proImaging.hiRes48MP,
       'antiFlicker': proImaging.antiFlickerMode,
+      'stabilizationMode': proImaging.stabilizationMode,
+      'geometricDistortion': proImaging.geometricDistortion,
       'grading': <String, dynamic>{
         'liveMetal': proImaging.liveMetalPreview,
         'matrix': initialMatrix,
@@ -183,6 +185,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'focusPeaking': false,
         'zebraStripes': false,
         'falseColor': false,
+        'zebraMode': proImaging.zebraMode,
+        'zebraThreshold': proImaging.zebraThreshold,
+        'falseColorPreLut': proImaging.falseColorPreLut,
+        'peakingColor': proImaging.peakingColor,
+        'peakingSensitivity': proImaging.peakingSensitivity,
         'liveScope': false,
         'frameAspectRatio': frameFormat.aspectRatio,
         'anamorphicCrop': proImaging.anamorphicCrop,
@@ -282,6 +289,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       watermarkDateStamp: watermarkCfg.dateStamp,
       photographerSignature: watermarkCfg.signature,
       antiFlickerMode: proImaging.antiFlickerMode,
+      zebraMode: proImaging.zebraMode,
+      zebraThreshold: proImaging.zebraThreshold,
+      falseColorPreLut: proImaging.falseColorPreLut,
+      peakingColor: proImaging.peakingColor,
+      peakingSensitivity: proImaging.peakingSensitivity,
+      stabilizationMode: proImaging.stabilizationMode,
+      geometricDistortionEnabled: proImaging.geometricDistortion,
+      openGateDualGuideEnabled: proImaging.openGateDualGuide,
       iso: 400.0.clamp(capabilities.minIso, capabilities.maxIso).toDouble(),
       shutterSeconds: (proImaging.antiFlickerMode == '50hz' ? 1 / 50 : 1 / 48)
           .clamp(
@@ -422,6 +437,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       'focusPeaking': s.focusPeakingEnabled,
       'zebraStripes': s.zebraEnabled,
       'falseColor': s.falseColorEnabled,
+      'zebraMode': s.zebraMode,
+      'zebraThreshold': s.zebraThreshold,
+      'falseColorPreLut': s.falseColorPreLut,
+      'peakingColor': s.peakingColor,
+      'peakingSensitivity': s.peakingSensitivity,
       'liveScope': s.liveScopeEnabled,
       'splitCompare': s.splitCompareEnabled,
       'frameAspectRatio': s.effectiveFrameAspectRatio,
@@ -890,6 +910,95 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
   }
 
+  void setZebraOptions({String? mode, double? threshold}) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final nextMode = mode ?? current.zebraMode;
+    final nextThresh = (threshold ?? current.zebraThreshold).clamp(0.70, 0.99);
+    final next = current.copyWith(
+      zebraMode: nextMode,
+      zebraThreshold: nextThresh,
+    );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .saveZebraOptions(mode: mode, threshold: threshold),
+    );
+  }
+
+  void setFalseColorPreLut(bool preLut) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final next = current.copyWith(falseColorPreLut: preLut);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveFalseColorPreLut(preLut),
+    );
+  }
+
+  void setPeakingOptions({String? color, double? sensitivity}) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final nextColor = color ?? current.peakingColor;
+    final nextSens =
+        (sensitivity ?? current.peakingSensitivity).clamp(0.25, 1.0);
+    final next = current.copyWith(
+      peakingColor: nextColor,
+      peakingSensitivity: nextSens,
+    );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .savePeakingOptions(color: color, sensitivity: sensitivity),
+    );
+  }
+
+  void setStabilizationMode(String mode) {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    final normalized =
+        (mode == 'off' || mode == 'cinematic' || mode == 'extended')
+            ? mode
+            : 'standard';
+    state = AsyncData(current.copyWith(stabilizationMode: normalized));
+    final repo = ref.read(cinemaCameraRepositoryProvider);
+    unawaited(repo.nativeCameraSetStabilizationMode(normalized));
+    unawaited(repo.saveStabilizationMode(normalized));
+  }
+
+  void setGeometricDistortionEnabled(bool enabled) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(geometricDistortionEnabled: enabled));
+    final repo = ref.read(cinemaCameraRepositoryProvider);
+    unawaited(repo.nativeCameraSetGeometricDistortion(enabled));
+    unawaited(repo.saveGeometricDistortion(enabled));
+  }
+
+  void setTorchLevel(double level) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final clamped = level.clamp(0.10, 1.0);
+    state = AsyncData(current.copyWith(torchLevel: clamped));
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).nativeCameraSetTorchLevel(clamped),
+    );
+  }
+
+  void setOpenGateDualGuideEnabled(bool enabled) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(openGateDualGuideEnabled: enabled));
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveOpenGateDualGuide(enabled),
+    );
+  }
+
   void cycleTimerSeconds() {
     final current = state.valueOrNull;
     if (current == null) return;
@@ -1128,6 +1237,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'initialZoom': option.initialZoom,
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
+        'stabilizationMode': current.stabilizationMode,
+        'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(gradingTarget),
       });
       if (_disposed) return;
@@ -1267,7 +1378,14 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     CaptureResolution resolution,
     CaptureFrameRate frameRate,
   ) {
-    final base = resolution == CaptureResolution.fullHD ? 30000000 : 60000000;
+    final int base;
+    if (resolution == CaptureResolution.fullHD) {
+      base = 30000000;
+    } else if (resolution == CaptureResolution.openGate4x3) {
+      base = 68000000;
+    } else {
+      base = 60000000;
+    }
     return frameRate == CaptureFrameRate.fps60 ? base * 3 ~/ 2 : base;
   }
 
@@ -1290,7 +1408,13 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     final nextMode = mode ?? current.captureMode;
     final nextResolution = resolution ?? current.resolution;
-    final nextFrameRate = frameRate ?? current.frameRate;
+    var nextFrameRate = frameRate ?? current.frameRate;
+    // Open Gate 4032x3024 native sensor readout caps at 30fps on iOS hardware.
+    if (nextMode.isVideo &&
+        nextResolution.isOpenGate &&
+        nextFrameRate == CaptureFrameRate.fps60) {
+      nextFrameRate = CaptureFrameRate.fps30;
+    }
     final nextHiRes = hiRes48MP ?? current.hiRes48MP;
 
     _isSwitchingProfile = true;
@@ -1322,6 +1446,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         },
         'hiRes48MP': nextHiRes,
         'antiFlicker': current.antiFlickerMode,
+        'stabilizationMode': current.stabilizationMode,
+        'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(switched),
       });
       if (_disposed) return;
@@ -1883,11 +2009,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   }
 
   Future<void> refreshStorageInfo() async {
-    final freeMB =
-        await ref.read(cinemaCameraRepositoryProvider).nativeCameraStorageFreeMB();
+    final info =
+        await ref.read(cinemaCameraRepositoryProvider).nativeCameraHealthInfo();
     final current = state.valueOrNull;
-    if (_disposed || current == null || freeMB <= 0) return;
-    state = AsyncData(current.copyWith(freeStorageMB: freeMB));
+    if (_disposed || current == null) return;
+    state = AsyncData(
+      current.copyWith(
+        freeStorageMB: info.freeMB > 0 ? info.freeMB : current.freeStorageMB,
+        thermalState: info.thermalState,
+        droppedFrames: info.droppedFrames,
+      ),
+    );
   }
 
   /// Resets any active `C1`–`C4` recipe cleanly back to Standard Photo/Video defaults.
@@ -2071,6 +2203,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         },
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
+        'stabilizationMode': current.stabilizationMode,
+        'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(gradingTarget),
       });
       if (_disposed) return;
@@ -2268,6 +2402,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         isRecordingPaused: false,
         isProcessingVideo: false,
         recordingDuration: Duration.zero,
+        droppedFrames: 0,
       ),
     );
     _startRecordingClock();
@@ -2277,6 +2412,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   void _startRecordingClock() {
     _recordingTimer?.cancel();
     recordingDurationNotifier.value = Duration.zero;
+    var ticks = 0;
     _recordingTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       final latest = state.valueOrNull;
       if (latest != null &&
@@ -2284,6 +2420,12 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           !latest.isRecordingPaused) {
         recordingDurationNotifier.value =
             recordingDurationNotifier.value + const Duration(milliseconds: 100);
+        ticks++;
+        // Poll storage, thermal state & dropped-frame counter every 3 seconds
+        // during recording so overheat or drop warnings surface live on HUD.
+        if (ticks % 30 == 0) {
+          unawaited(refreshStorageInfo());
+        }
       }
     });
   }

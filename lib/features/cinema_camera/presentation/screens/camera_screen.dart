@@ -691,11 +691,37 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         else
           const _CinemaLoadingView(),
 
-        // Composition grid
-        if (!zenMode)
+        // Composition grid + Open Gate 4:3 Dual Safe-Frame Guide (16:9 + 9:16)
+        // In Open Gate 4:3 Video mode, align grid + dual guides strictly to the
+        // exact live sensor bounds so 16:9 & 9:16 crops match recorded pixels!
+        if (!zenMode && state.captureMode.isVideo && state.resolution.isOpenGate)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Center(
+                child: AspectRatio(
+                  aspectRatio: state.previewSize.shortestSide > 1
+                      ? (isLandscape
+                          ? state.previewSize.longestSide /
+                              state.previewSize.shortestSide
+                          : state.previewSize.shortestSide /
+                              state.previewSize.longestSide)
+                      : (isLandscape ? 4.0 / 3.0 : 3.0 / 4.0),
+                  child: CinematicViewfinderOverlay(
+                    activeToneName: state.selectedTone.name,
+                    showGrid: state.showGrid,
+                    showOpenGateDualGuide: state.openGateDualGuideEnabled,
+                    isLandscape: isLandscape,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else if (!zenMode)
           CinematicViewfinderOverlay(
             activeToneName: state.selectedTone.name,
             showGrid: state.showGrid,
+            showOpenGateDualGuide: false,
+            isLandscape: isLandscape,
           ),
 
         // Dynamic Vintage & Cinema Frame Mask (1:1, 4:5, 6:7, 3:2, 16:9, 2.39, XPan)
@@ -990,14 +1016,22 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     final feedWidth = isLandscape ? longSide : shortSide;
     final feedHeight = isLandscape ? shortSide : longSide;
 
+    final isOpenGateVideo =
+        state.captureMode.isVideo && state.resolution.isOpenGate;
+
     final textureFeed = RepaintBoundary(
-      child: SizedBox.expand(
-        child: FittedBox(
-          fit: BoxFit.cover,
-          child: SizedBox(
-            width: feedWidth,
-            height: feedHeight,
-            child: Texture(textureId: state.liveMetalTextureId!),
+      child: ColoredBox(
+        color: Colors.black,
+        child: SizedBox.expand(
+          child: FittedBox(
+            // Open Gate 4:3 uses BoxFit.contain so the full 4032x3024 sensor
+            // frame stays visible inside the viewfinder (matching Dual Guides).
+            fit: isOpenGateVideo ? BoxFit.contain : BoxFit.cover,
+            child: SizedBox(
+              width: feedWidth,
+              height: feedHeight,
+              child: Texture(textureId: state.liveMetalTextureId!),
+            ),
           ),
         ),
       ),
@@ -1087,8 +1121,29 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     bool haptics,
   ) {
     final hasDesqueeze = state.anamorphicDesqueeze > 1.02;
+    final isTorchOn = state.flashMode == FlashMode.torch;
+    final hasThermalWarn = state.thermalState >= 2;
+    final hasDropWarn = state.isRecordingVideo && state.droppedFrames > 0;
+    final isVideoBurnLut = state.captureMode.isVideo &&
+        (state.proResEnabled
+            ? (state.bakeLookIntoProRes && state.hasRenderableLook)
+            : (state.directLutRecordingEnabled || state.hasRenderableLook));
     final chips = <String>[
-      if (hasLiveMetal) 'METAL',
+      if (state.captureMode.isVideo && state.resolution.isOpenGate) '4:3 OG',
+      if (hasLiveMetal && state.captureMode.isVideo)
+        isVideoBurnLut ? 'REC LUT' : 'MON LUT'
+      else if (hasLiveMetal)
+        'METAL',
+      if (state.captureMode.isVideo && state.remainingStorageLabel.isNotEmpty)
+        '~${state.remainingStorageLabel}',
+      if (state.captureMode.isVideo && state.stabilizationMode == 'off')
+        'STAB OFF'
+      else if (state.captureMode.isVideo &&
+          state.stabilizationMode == 'cinematic')
+        'CINE STAB'
+      else if (state.captureMode.isVideo &&
+          state.stabilizationMode == 'extended')
+        'EXT STAB',
       if (state.hiRes48MP && state.captureMode.isPhoto) '48MP',
       if (state.processZeroEnabled && state.captureMode.isPhoto)
         state.saveDngRaw ? 'RAW+DNG' : 'RAW',
@@ -1104,16 +1159,88 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       if (state.proResEnabled && state.captureMode.isVideo) 'PRORES',
       if (state.appleLogEnabled) 'LOG',
       if (state.focusPeakingEnabled) 'PEAK',
-      if (state.zebraEnabled) 'ZEBRA',
-      if (state.falseColorEnabled) 'IRE',
+      if (state.zebraEnabled)
+        state.zebraMode == 'skin'
+            ? 'ZEBRA · SKIN'
+            : (state.zebraMode == 'midGrey'
+                ? 'ZEBRA · GREY'
+                : 'ZEBRA ${(state.zebraThreshold * 100).round()}%'),
+      if (state.falseColorEnabled)
+        state.falseColorPreLut ? 'IRE · PRE' : 'IRE',
       if (state.manualFocusEnabled) 'MF',
     ];
-    if (chips.isEmpty && !hasDesqueeze) return const SizedBox.shrink();
+    if (chips.isEmpty &&
+        !hasDesqueeze &&
+        !isTorchOn &&
+        !hasThermalWarn &&
+        !hasDropWarn) {
+      return const SizedBox.shrink();
+    }
 
     return Wrap(
       spacing: 4,
       runSpacing: 4,
       children: [
+        if (hasThermalWarn)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppTheme.cinemaRed.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              state.thermalState >= 3 ? 'OVERHEAT' : 'WARM',
+              style: AppTheme.monoStyle(
+                color: Colors.white,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        if (hasDropWarn)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.deepOrange.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              'DROP ${state.droppedFrames}',
+              style: AppTheme.monoStyle(
+                color: Colors.white,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        if (isTorchOn)
+          GestureDetector(
+            onTap: () {
+              if (haptics) HapticFeedback.selectionClick();
+              final next = state.torchLevel < 0.35
+                  ? 0.50
+                  : (state.torchLevel < 0.70
+                      ? 0.75
+                      : (state.torchLevel < 0.95 ? 1.0 : 0.25));
+              _notifier.setTorchLevel(next);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: AppTheme.cinemaAmber.withValues(alpha: 0.22),
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: AppTheme.cinemaAmber, width: 0.8),
+              ),
+              child: Text(
+                'LED ${(state.torchLevel * 100).round()}%',
+                style: AppTheme.monoStyle(
+                  color: AppTheme.cinemaAmber,
+                  fontSize: 8.5,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
+          ),
         if (hasDesqueeze)
           GestureDetector(
             onTap: state.isRecordingVideo

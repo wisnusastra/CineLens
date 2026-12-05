@@ -44,6 +44,7 @@ class OpticalLensOption {
 enum CaptureResolution {
   fullHD('1080p', 'Full HD 1920×1080'),
   uhd4K('4K', 'Ultra HD 3840×2160'),
+  openGate4x3('4:3 OG', 'Open Gate 4032×3024'),
   maxSensor('MAX', 'Sensor penuh (foto)');
 
   const CaptureResolution(this.label, this.description);
@@ -52,6 +53,7 @@ enum CaptureResolution {
   final String description;
 
   bool get isMaxSensor => this == CaptureResolution.maxSensor;
+  bool get isOpenGate => this == CaptureResolution.openGate4x3;
 }
 
 /// Recording frame rate. The iOS plugin resolves the closest rate the active
@@ -187,6 +189,17 @@ class CinemaCameraState {
   final bool focusPeakingEnabled;
   final bool zebraEnabled;
   final bool falseColorEnabled;
+  final String zebraMode;          // 'highlight' | 'skin' | 'midGrey'
+  final double zebraThreshold;     // 0.75..0.95
+  final bool falseColorPreLut;
+  final String peakingColor;       // 'amber' | 'red' | 'green' | 'white'
+  final double peakingSensitivity; // 0.35 | 0.65 | 0.95
+  final String stabilizationMode;  // 'off' | 'standard' | 'cinematic' | 'extended'
+  final bool geometricDistortionEnabled;
+  final double torchLevel;         // 0.1..1.0
+  final bool openGateDualGuideEnabled;
+  final int thermalState;          // 0=nominal, 1=fair, 2=serious, 3=critical
+  final int droppedFrames;
   final bool horizonLevelEnabled;
   final bool audioMeterEnabled;
   final bool liveScopeEnabled;
@@ -291,6 +304,17 @@ class CinemaCameraState {
     this.focusPeakingEnabled = false,
     this.zebraEnabled = false,
     this.falseColorEnabled = false,
+    this.zebraMode = 'highlight',
+    this.zebraThreshold = 0.90,
+    this.falseColorPreLut = false,
+    this.peakingColor = 'amber',
+    this.peakingSensitivity = 0.65,
+    this.stabilizationMode = 'standard',
+    this.geometricDistortionEnabled = true,
+    this.torchLevel = 1.0,
+    this.openGateDualGuideEnabled = true,
+    this.thermalState = 0,
+    this.droppedFrames = 0,
     this.horizonLevelEnabled = true,
     this.audioMeterEnabled = true,
     this.liveScopeEnabled = false,
@@ -454,9 +478,11 @@ class CinemaCameraState {
     // Active HEVC bitrate MB/min: 4K (~337 MB/min) vs 1080p (~165 MB/min) vs ProRes (~2500 MB/min)
     final double mbPerMin;
     if (proResEnabled) {
-      mbPerMin = 2400.0;
+      mbPerMin = resolution.isOpenGate ? 3400.0 : 2400.0;
     } else if (resolution == CaptureResolution.fullHD) {
       mbPerMin = 165.0;
+    } else if (resolution == CaptureResolution.openGate4x3) {
+      mbPerMin = 495.0;
     } else {
       mbPerMin = 335.0;
     }
@@ -558,6 +584,17 @@ class CinemaCameraState {
     bool? focusPeakingEnabled,
     bool? zebraEnabled,
     bool? falseColorEnabled,
+    String? zebraMode,
+    double? zebraThreshold,
+    bool? falseColorPreLut,
+    String? peakingColor,
+    double? peakingSensitivity,
+    String? stabilizationMode,
+    bool? geometricDistortionEnabled,
+    double? torchLevel,
+    bool? openGateDualGuideEnabled,
+    int? thermalState,
+    int? droppedFrames,
     bool? horizonLevelEnabled,
     bool? audioMeterEnabled,
     bool? liveScopeEnabled,
@@ -662,6 +699,19 @@ class CinemaCameraState {
       focusPeakingEnabled: focusPeakingEnabled ?? this.focusPeakingEnabled,
       zebraEnabled: zebraEnabled ?? this.zebraEnabled,
       falseColorEnabled: falseColorEnabled ?? this.falseColorEnabled,
+      zebraMode: zebraMode ?? this.zebraMode,
+      zebraThreshold: zebraThreshold ?? this.zebraThreshold,
+      falseColorPreLut: falseColorPreLut ?? this.falseColorPreLut,
+      peakingColor: peakingColor ?? this.peakingColor,
+      peakingSensitivity: peakingSensitivity ?? this.peakingSensitivity,
+      stabilizationMode: stabilizationMode ?? this.stabilizationMode,
+      geometricDistortionEnabled:
+          geometricDistortionEnabled ?? this.geometricDistortionEnabled,
+      torchLevel: torchLevel ?? this.torchLevel,
+      openGateDualGuideEnabled:
+          openGateDualGuideEnabled ?? this.openGateDualGuideEnabled,
+      thermalState: thermalState ?? this.thermalState,
+      droppedFrames: droppedFrames ?? this.droppedFrames,
       horizonLevelEnabled: horizonLevelEnabled ?? this.horizonLevelEnabled,
       audioMeterEnabled: audioMeterEnabled ?? this.audioMeterEnabled,
       liveScopeEnabled: liveScopeEnabled ?? this.liveScopeEnabled,

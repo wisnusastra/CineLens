@@ -351,11 +351,33 @@ class CinemaCameraRepository {
         bool liveMetalPreview,
         String antiFlickerMode,
         bool autoPreviewAfterCapture,
+        String zebraMode,
+        double zebraThreshold,
+        bool falseColorPreLut,
+        String peakingColor,
+        double peakingSensitivity,
+        String stabilizationMode,
+        bool geometricDistortion,
+        bool openGateDualGuide,
       })> loadProImagingSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final rawAf = prefs.getString(AppConstants.prefAntiFlickerMode) ?? '50hz';
     final antiFlickerMode =
         (rawAf == '60hz' || rawAf == 'off') ? rawAf : '50hz';
+    final rawZMode = prefs.getString(AppConstants.prefZebraMode) ?? 'highlight';
+    final zebraMode =
+        (rawZMode == 'skin' || rawZMode == 'midGrey') ? rawZMode : 'highlight';
+    final rawPColor = prefs.getString(AppConstants.prefPeakingColor) ?? 'amber';
+    final peakingColor =
+        (rawPColor == 'red' || rawPColor == 'green' || rawPColor == 'white')
+            ? rawPColor
+            : 'amber';
+    final rawStab =
+        prefs.getString(AppConstants.prefVideoStabilizationMode) ?? 'standard';
+    final stabilizationMode =
+        (rawStab == 'off' || rawStab == 'cinematic' || rawStab == 'extended')
+            ? rawStab
+            : 'standard';
     return (
       processZero: prefs.getBool(AppConstants.prefProcessZeroRaw) ?? false,
       saveDngRaw: prefs.getBool(AppConstants.prefSaveDngRaw) ?? false,
@@ -377,12 +399,65 @@ class CinemaCameraRepository {
       antiFlickerMode: antiFlickerMode,
       autoPreviewAfterCapture:
           prefs.getBool(AppConstants.prefAutoPreviewAfterCapture) ?? true,
+      zebraMode: zebraMode,
+      zebraThreshold:
+          (prefs.getDouble(AppConstants.prefZebraThreshold) ?? 0.90)
+              .clamp(0.70, 0.99),
+      falseColorPreLut:
+          prefs.getBool(AppConstants.prefFalseColorPreLut) ?? false,
+      peakingColor: peakingColor,
+      peakingSensitivity:
+          (prefs.getDouble(AppConstants.prefPeakingSensitivity) ?? 0.65)
+              .clamp(0.25, 1.0),
+      stabilizationMode: stabilizationMode,
+      geometricDistortion:
+          prefs.getBool(AppConstants.prefGeometricDistortion) ?? true,
+      openGateDualGuide:
+          prefs.getBool(AppConstants.prefOpenGateDualGuide) ?? true,
     );
   }
 
   Future<void> saveAutoPreviewAfterCapture(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppConstants.prefAutoPreviewAfterCapture, enabled);
+  }
+
+  Future<void> saveZebraOptions({String? mode, double? threshold}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mode != null) await prefs.setString(AppConstants.prefZebraMode, mode);
+    if (threshold != null) {
+      await prefs.setDouble(AppConstants.prefZebraThreshold, threshold);
+    }
+  }
+
+  Future<void> saveFalseColorPreLut(bool preLut) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefFalseColorPreLut, preLut);
+  }
+
+  Future<void> savePeakingOptions({String? color, double? sensitivity}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (color != null) {
+      await prefs.setString(AppConstants.prefPeakingColor, color);
+    }
+    if (sensitivity != null) {
+      await prefs.setDouble(AppConstants.prefPeakingSensitivity, sensitivity);
+    }
+  }
+
+  Future<void> saveStabilizationMode(String mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefVideoStabilizationMode, mode);
+  }
+
+  Future<void> saveGeometricDistortion(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefGeometricDistortion, enabled);
+  }
+
+  Future<void> saveOpenGateDualGuide(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefOpenGateDualGuide, enabled);
   }
 
   Future<void> saveAntiFlickerMode(String mode) async {
@@ -1608,6 +1683,33 @@ class CinemaCameraRepository {
     } catch (_) {}
   }
 
+  Future<void> nativeCameraSetTorchLevel(double level) async {
+    try {
+      await _videoChannel.invokeMethod<bool>(
+        'nativeCameraSetTorchLevel',
+        <String, dynamic>{'level': level.clamp(0.05, 1.0)},
+      );
+    } catch (_) {}
+  }
+
+  Future<void> nativeCameraSetStabilizationMode(String mode) async {
+    try {
+      await _videoChannel.invokeMethod<bool>(
+        'nativeCameraSetStabilizationMode',
+        <String, dynamic>{'mode': mode},
+      );
+    } catch (_) {}
+  }
+
+  Future<void> nativeCameraSetGeometricDistortion(bool enabled) async {
+    try {
+      await _videoChannel.invokeMethod<bool>(
+        'nativeCameraSetGeometricDistortion',
+        <String, dynamic>{'enabled': enabled},
+      );
+    } catch (_) {}
+  }
+
   Future<void> nativeCameraPauseVideo() async {
     try {
       await _videoChannel.invokeMethod<bool>('nativeCameraPauseVideo');
@@ -1620,15 +1722,25 @@ class CinemaCameraRepository {
     } catch (_) {}
   }
 
-  Future<double> nativeCameraStorageFreeMB() async {
+  Future<({double freeMB, int thermalState, int droppedFrames})>
+      nativeCameraHealthInfo() async {
     try {
       final raw = await _videoChannel.invokeMapMethod<Object?, Object?>(
         'nativeCameraStorageInfo',
       );
-      return (raw?['freeMB'] as num?)?.toDouble() ?? 0.0;
+      return (
+        freeMB: (raw?['freeMB'] as num?)?.toDouble() ?? 0.0,
+        thermalState: (raw?['thermalState'] as num?)?.toInt() ?? 0,
+        droppedFrames: (raw?['droppedFrames'] as num?)?.toInt() ?? 0,
+      );
     } catch (_) {
-      return 0.0;
+      return (freeMB: 0.0, thermalState: 0, droppedFrames: 0);
     }
+  }
+
+  Future<double> nativeCameraStorageFreeMB() async {
+    final info = await nativeCameraHealthInfo();
+    return info.freeMB;
   }
 
   Future<Uint8List> extractVideoFrame({

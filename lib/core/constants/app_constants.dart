@@ -37,6 +37,14 @@ class AppConstants {
       'camera_watermark_date_stamp_v1';
   static const String prefAntiFlickerMode = 'camera_anti_flicker_mode_v1';
   static const String prefAutoPreviewAfterCapture = 'camera_auto_preview_v1';
+  static const String prefZebraMode = 'dop_zebra_mode_v1';
+  static const String prefZebraThreshold = 'dop_zebra_threshold_v1';
+  static const String prefFalseColorPreLut = 'dop_false_color_pre_lut_v1';
+  static const String prefPeakingColor = 'dop_peaking_color_v1';
+  static const String prefPeakingSensitivity = 'dop_peaking_sensitivity_v1';
+  static const String prefVideoStabilizationMode = 'video_stabilization_mode_v1';
+  static const String prefGeometricDistortion = 'lens_geometric_distortion_v1';
+  static const String prefOpenGateDualGuide = 'open_gate_dual_guide_v1';
 
   /// Set once the first-install opening clip has been shown. Keeping this as a
   /// versioned key means a future opening can be shown again if needed.

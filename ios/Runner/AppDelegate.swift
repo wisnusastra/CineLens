@@ -710,6 +710,24 @@ final class ExportProgressReporter {
         self?.nativeEngine?.setAntiFlickerMode(mode)
         result(true)
 
+      case "nativeCameraSetTorchLevel":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let level = (args["level"] as? NSNumber)?.doubleValue ?? 1.0
+        self?.nativeEngine?.setTorchLevel(level)
+        result(true)
+
+      case "nativeCameraSetStabilizationMode":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let mode = (args["mode"] as? String) ?? "standard"
+        self?.nativeEngine?.setStabilizationPreference(mode)
+        result(true)
+
+      case "nativeCameraSetGeometricDistortion":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let enabled = (args["enabled"] as? Bool) ?? true
+        self?.nativeEngine?.setGeometricDistortionEnabled(enabled)
+        result(true)
+
       case "nativeCameraUpdateGrading":
         let args = call.arguments as? [String: Any] ?? [:]
         self?.nativeEngine?.updateGrading(args: args)
@@ -748,7 +766,12 @@ final class ExportProgressReporter {
 
       case "nativeCameraStorageInfo":
         let freeMB = NativeCinemaCameraEngine.availableStorageMB()
-        result(["freeMB": freeMB])
+        let health = self?.nativeEngine?.currentHealthTelemetry() ?? (thermal: 0, dropped: 0)
+        result([
+          "freeMB": freeMB,
+          "thermalState": health.thermal,
+          "droppedFrames": health.dropped,
+        ])
 
       case "extractVideoFrame":
         let args = call.arguments as? [String: Any] ?? [:]
@@ -11567,6 +11590,15 @@ final class NativeCinemaCameraEngine: NSObject,
   private var focusPeaking = false
   private var zebraStripes = false
   private var falseColor = false
+  private var zebraMode: String = "highlight"     // "highlight" | "skin" | "midGrey"
+  private var zebraThreshold: Double = 0.90       // 0.75..0.98
+  private var falseColorPreLut: Bool = false
+  private var peakingColor: String = "amber"      // "amber" | "red" | "green" | "white"
+  private var peakingSensitivity: Double = 0.65   // 0.35 (Low) | 0.65 (Med) | 0.95 (High)
+  private var stabilizationPreference: String = "standard" // "off" | "standard" | "cinematic" | "extended"
+  private var geometricDistortionEnabled: Bool = true
+  private var torchLevel: Double = 1.0
+  private var droppedFrameCount: Int = 0
   private var liveScopeEnabled = false
   private var splitCompareEnabled = false
   private var frameAspectRatio: Double = 0.0
@@ -11618,6 +11650,8 @@ final class NativeCinemaCameraEngine: NSObject,
   private var recordStartResult: FlutterResult?
 
   private static var falseColorCubeCache: Data?
+  private static var zebraMaskCubeCache: [String: Data] = [:]
+  private static var zebraStripeTileCache: CIImage?
 
   /// Dedicated ultra-fast 8-bit Metal CIContext for 60fps live viewfinder
   /// (gamma sRGB working space so CIColorMatrix, Zebra, and Peaking match recorded output!).
@@ -12068,6 +12102,16 @@ final class NativeCinemaCameraEngine: NSObject,
       antiFlickerMode = (af == "60hz" || af == "off") ? af : "50hz"
       stateLock.unlock()
     }
+    if let stab = args["stabilizationMode"] as? String {
+      stateLock.lock()
+      stabilizationPreference = stab
+      stateLock.unlock()
+    }
+    if let geo = args["geometricDistortion"] as? Bool {
+      stateLock.lock()
+      geometricDistortionEnabled = geo
+      stateLock.unlock()
+    }
     let desiredOrientation = Self.resolveMainThreadOrientation()
 
     sessionQueue.async { [weak self] in
@@ -12086,16 +12130,40 @@ final class NativeCinemaCameraEngine: NSObject,
       }
 
       // Fast path: same physical lens, same mode/resolution/fps/48MP (e.g. 1× <-> 2× on wide sensor)
+      let effectiveReqFps = (mode == "video24fps" && resolution == "openGate4x3") ? min(fps, 30) : fps
       let sameHardware = self.activeDevice?.uniqueID == targetDevice.uniqueID
         && self.currentMode == mode
         && self.currentResolution == resolution
-        && self.currentFps == fps
+        && self.currentFps == effectiveReqFps
         && self.currentHiRes48MP == hiRes48MP
         && self.session.isRunning
       if sameHardware {
         self.applyOrientationToConnections(desiredOrientation)
         let minZoom = Double(targetDevice.minAvailableVideoZoomFactor)
         self.applyZoomLocked(device: targetDevice, factor: max(minZoom, requestedZoom))
+        if targetDevice.isGeometricDistortionCorrectionSupported {
+          self.stateLock.lock()
+          let wantGeo = self.geometricDistortionEnabled
+          self.stateLock.unlock()
+          if targetDevice.isGeometricDistortionCorrectionEnabled != wantGeo {
+            do {
+              try targetDevice.lockForConfiguration()
+              targetDevice.isGeometricDistortionCorrectionEnabled = wantGeo
+              targetDevice.unlockForConfiguration()
+            } catch {}
+          }
+        }
+        if mode == "video24fps",
+           let vConn = self.videoOutput.connection(with: .video),
+           vConn.isVideoStabilizationSupported {
+          self.stateLock.lock()
+          let stabPref = self.stabilizationPreference
+          self.stateLock.unlock()
+          vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
+            preference: stabPref,
+            format: targetDevice.activeFormat
+          )
+        }
         self.currentLensId = requestedLensId ?? targetDevice.uniqueID
         self.syncAntiFlickerTimerOnSessionQueue(resetStep: false)
         self.sendConfigReply(device: targetDevice, result: result)
@@ -12122,9 +12190,42 @@ final class NativeCinemaCameraEngine: NSObject,
       }
       self.activeDevice = targetDevice
 
-      // 2. Choose clean session preset (4K/1080p for Video, .inputPriority for 60fps, full-sensor .photo for Photo)
+      // 2. Choose clean session preset (Open Gate 4:3 via .inputPriority, 4K/1080p for Video,
+      //    .inputPriority for 60fps, full-sensor .photo for Photo).
       var customVideoFormat: AVCaptureDevice.Format? = nil
-      if isVideo && fps > 30 {
+      var effectiveFps = fps
+      if isVideo && resolution == "openGate4x3" {
+        // Open Gate 4:3 (4032x3024 full sensor readout, inspired by Log Cam / Blackmagic):
+        // Pick the highest clean 4:3 video-capable format <= 4096px (preferring exact 4032x3024)
+        // that supports at least min(fps, 30) fps.
+        let targetFps = Double(min(fps, 30))
+        let candidates = targetDevice.formats.filter { fmt in
+          let d = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+          guard d.width >= 1440 && d.height >= 1080 && d.width <= 4096 && d.height <= 4096 else {
+            return false
+          }
+          let ratio = Double(d.width) / Double(max(d.height, 1))
+          guard abs(ratio - (4.0 / 3.0)) < 0.045 else { return false }
+          let sub = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
+          let isSdrYuv = (sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+          let supportsRate = fmt.videoSupportedFrameRateRanges.contains {
+            targetFps >= $0.minFrameRate && targetFps <= $0.maxFrameRate
+          }
+          return isSdrYuv && supportsRate
+        }
+        customVideoFormat = candidates.first(where: {
+          let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+          return d.width == 4032 && d.height == 3024
+        }) ?? candidates.max(by: {
+          let d1 = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+          let d2 = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+          return Int(d1.width) * Int(d1.height) < Int(d2.width) * Int(d2.height)
+        })
+        if customVideoFormat != nil {
+          effectiveFps = min(fps, 30)
+        }
+      } else if isVideo && fps > 30 {
         let wantW: Int32 = (resolution == "fullHD") ? 1920 : 3840
         let wantH: Int32 = (resolution == "fullHD") ? 1080 : 2160
         customVideoFormat = targetDevice.formats.first(where: { fmt in
@@ -12277,8 +12378,16 @@ final class NativeCinemaCameraEngine: NSObject,
           if targetDevice.activeFormat.isGlobalToneMappingSupported && targetDevice.isGlobalToneMappingEnabled {
             targetDevice.isGlobalToneMappingEnabled = false
           }
+          if targetDevice.isGeometricDistortionCorrectionSupported {
+            self.stateLock.lock()
+            let wantGeo = self.geometricDistortionEnabled
+            self.stateLock.unlock()
+            if targetDevice.isGeometricDistortionCorrectionEnabled != wantGeo {
+              targetDevice.isGeometricDistortionCorrectionEnabled = wantGeo
+            }
+          }
           if isVideo {
-            let desiredFps = Double(fps)
+            let desiredFps = Double(effectiveFps)
             let supported = targetDevice.activeFormat.videoSupportedFrameRateRanges.contains {
               desiredFps >= $0.minFrameRate && desiredFps <= $0.maxFrameRate
             }
@@ -12326,12 +12435,13 @@ final class NativeCinemaCameraEngine: NSObject,
       if let vConn = self.videoOutput.connection(with: .video),
          vConn.isVideoStabilizationSupported {
         if isVideo {
-          // Use `.standard` (hardware OIS + low-latency EIS = < 1 frame latency!).
-          if targetDevice.activeFormat.isVideoStabilizationModeSupported(.standard) {
-            vConn.preferredVideoStabilizationMode = .standard
-          } else {
-            vConn.preferredVideoStabilizationMode = .off
-          }
+          self.stateLock.lock()
+          let stabPref = self.stabilizationPreference
+          self.stateLock.unlock()
+          vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
+            preference: stabPref,
+            format: targetDevice.activeFormat
+          )
         } else {
           // Zero-latency live viewfinder in Photo mode.
           vConn.preferredVideoStabilizationMode = .off
@@ -12365,7 +12475,7 @@ final class NativeCinemaCameraEngine: NSObject,
       self.previewHeight = ph > 10 ? ph : 1920
       self.currentMode = mode
       self.currentResolution = resolution
-      self.currentFps = fps
+      self.currentFps = effectiveFps
       self.currentPosition = position
       self.currentLensId = requestedLensId ?? targetDevice.uniqueID
       self.currentHiRes48MP = hiRes48MP
@@ -12847,12 +12957,109 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
+  private static func resolveStabilizationMode(
+    preference: String,
+    format: AVCaptureDevice.Format
+  ) -> AVCaptureVideoStabilizationMode {
+    switch preference {
+    case "off":
+      return .off
+    case "extended":
+      if format.isVideoStabilizationModeSupported(.cinematicExtended) {
+        return .cinematicExtended
+      }
+      if format.isVideoStabilizationModeSupported(.cinematic) {
+        return .cinematic
+      }
+      return format.isVideoStabilizationModeSupported(.standard) ? .standard : .off
+    case "cinematic":
+      if format.isVideoStabilizationModeSupported(.cinematic) {
+        return .cinematic
+      }
+      return format.isVideoStabilizationModeSupported(.standard) ? .standard : .off
+    default:
+      return format.isVideoStabilizationModeSupported(.standard) ? .standard : .off
+    }
+  }
+
+  func setStabilizationPreference(_ mode: String) {
+    let normalized = (mode == "off" || mode == "cinematic" || mode == "extended") ? mode : "standard"
+    stateLock.lock()
+    stabilizationPreference = normalized
+    stateLock.unlock()
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            self.currentMode == "video24fps",
+            let dev = self.activeDevice,
+            let vConn = self.videoOutput.connection(with: .video),
+            vConn.isVideoStabilizationSupported else { return }
+      vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
+        preference: normalized,
+        format: dev.activeFormat
+      )
+    }
+  }
+
+  func setGeometricDistortionEnabled(_ enabled: Bool) {
+    stateLock.lock()
+    geometricDistortionEnabled = enabled
+    stateLock.unlock()
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            let dev = self.activeDevice,
+            dev.isGeometricDistortionCorrectionSupported else { return }
+      do {
+        try dev.lockForConfiguration()
+        dev.isGeometricDistortionCorrectionEnabled = enabled
+        dev.unlockForConfiguration()
+      } catch {}
+    }
+  }
+
+  func setTorchLevel(_ level: Double) {
+    let clamped = min(max(level, 0.05), 1.0)
+    stateLock.lock()
+    torchLevel = clamped
+    stateLock.unlock()
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            let dev = self.activeDevice,
+            dev.hasTorch,
+            dev.torchMode == .on else { return }
+      do {
+        try dev.lockForConfiguration()
+        try dev.setTorchModeOn(level: Float(clamped))
+        dev.unlockForConfiguration()
+      } catch {}
+    }
+  }
+
+  func currentHealthTelemetry() -> (thermal: Int, dropped: Int) {
+    let thermal: Int
+    switch ProcessInfo.processInfo.thermalState {
+    case .nominal: thermal = 0
+    case .fair: thermal = 1
+    case .serious: thermal = 2
+    case .critical: thermal = 3
+    @unknown default: thermal = 0
+    }
+    stateLock.lock()
+    let dropped = droppedFrameCount
+    stateLock.unlock()
+    return (thermal, dropped)
+  }
+
   private func setTorchLocked(device: AVCaptureDevice, on: Bool) {
     guard device.hasTorch else { return }
+    stateLock.lock()
+    let level = Float(min(max(torchLevel, 0.05), 1.0))
+    stateLock.unlock()
     do {
       try device.lockForConfiguration()
       if on && device.isTorchModeSupported(.on) {
-        device.torchMode = .on
+        if (try? device.setTorchModeOn(level: level)) == nil {
+          device.torchMode = .on
+        }
       } else if device.isTorchModeSupported(.off) {
         device.torchMode = .off
       }
@@ -13119,6 +13326,19 @@ final class NativeCinemaCameraEngine: NSObject,
     if let v = args["focusPeaking"] as? Bool { focusPeaking = v }
     if let v = args["zebraStripes"] as? Bool { zebraStripes = v }
     if let v = args["falseColor"] as? Bool { falseColor = v }
+    if let v = args["zebraMode"] as? String {
+      zebraMode = (v == "skin" || v == "midGrey") ? v : "highlight"
+    }
+    if let v = args["zebraThreshold"] as? NSNumber {
+      zebraThreshold = min(max(v.doubleValue, 0.70), 0.99)
+    }
+    if let v = args["falseColorPreLut"] as? Bool { falseColorPreLut = v }
+    if let v = args["peakingColor"] as? String {
+      peakingColor = (v == "red" || v == "green" || v == "white") ? v : "amber"
+    }
+    if let v = args["peakingSensitivity"] as? NSNumber {
+      peakingSensitivity = min(max(v.doubleValue, 0.25), 1.0)
+    }
     if let v = args["liveScope"] as? Bool { liveScopeEnabled = v }
     if let v = args["splitCompare"] as? Bool { splitCompareEnabled = v }
     if let v = args["frameAspectRatio"] as? NSNumber { frameAspectRatio = v.doubleValue }
@@ -13488,6 +13708,7 @@ final class NativeCinemaCameraEngine: NSObject,
     recordStartPTS = nil
     recordSize = (0, 0)
     recordStartResult = { value in done.send(value) }
+    droppedFrameCount = 0
     isRecording = true
     isWritingFrame = false
     stateLock.unlock()
@@ -13647,6 +13868,19 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
+  func captureOutput(
+    _ output: AVCaptureOutput,
+    didDrop sampleBuffer: CMSampleBuffer,
+    from connection: AVCaptureConnection
+  ) {
+    guard output === videoOutput else { return }
+    stateLock.lock()
+    if isRecording && !isRecordingPaused {
+      droppedFrameCount += 1
+    }
+    stateLock.unlock()
+  }
+
   private static func shiftSampleBuffer(_ sample: CMSampleBuffer, by offset: CMTime) -> CMSampleBuffer? {
     if CMTimeCompare(offset, .zero) == 0 { return sample }
     var count: CMItemCount = 0
@@ -13730,6 +13964,11 @@ final class NativeCinemaCameraEngine: NSObject,
     let peaking = focusPeaking
     let zebra = zebraStripes
     let fColor = falseColor
+    let zMode = zebraMode
+    let zThresh = zebraThreshold
+    let fcPre = falseColorPreLut
+    let pColor = peakingColor
+    let pSens = peakingSensitivity
     let wantScope = liveScopeEnabled
     let splitCmp = splitCompareEnabled
     let recording = isRecording
@@ -13990,48 +14229,99 @@ final class NativeCinemaCameraEngine: NSObject,
               .cropped(to: extent)
           }
 
+          let exposureReference = displayImage
           if fColor, let fcCube = Self.falseColorCube(),
              let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
              let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
-            filter.setValue(displayImage, forKey: kCIInputImageKey)
+            let fcInput = fcPre ? ci : exposureReference
+            filter.setValue(fcInput, forKey: kCIInputImageKey)
             filter.setValue(33, forKey: "inputCubeDimension")
             filter.setValue(fcCube, forKey: "inputCubeData")
             filter.setValue(srgb, forKey: "inputColorSpace")
             displayImage = filter.outputImage?.cropped(to: extent) ?? displayImage
           }
-          if zebra {
-            let hotMask = displayImage.applyingFilter(
+          if zebra,
+             let zCube = Self.zebraMaskCube(mode: zMode, threshold: zThresh),
+             let zFilter = CIFilter(name: "CIColorCubeWithColorSpace"),
+             let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
+            zFilter.setValue(exposureReference, forKey: kCIInputImageKey)
+            zFilter.setValue(33, forKey: "inputCubeDimension")
+            zFilter.setValue(zCube, forKey: "inputCubeData")
+            zFilter.setValue(srgb, forKey: "inputColorSpace")
+            if let zoneMask = zFilter.outputImage?.cropped(to: extent) {
+              let shift = CGFloat(fIdx % 16)
+              let stripes = Self.zebraStripeTile()
+                .transformed(by: CGAffineTransform(translationX: shift, y: 0))
+                .applyingFilter("CIAffineTile")
+                .cropped(to: extent)
+              let stripedZebra = zoneMask.applyingFilter(
+                "CISourceInCompositing",
+                parameters: [kCIInputBackgroundImageKey: stripes]
+              )
+              displayImage = stripedZebra
+                .composited(over: displayImage)
+                .cropped(to: extent)
+            }
+          }
+          if peaking {
+            // Blackmagic-inspired 5x5 Laplacian Focus Assist on luminance
+            // (suppresses dark-room grain, crisp sharp-edge highlights, clamped edges).
+            let lumaImg = displayImage.applyingFilter(
               "CIColorMatrix",
               parameters: [
-                "inputRVector": CIVector(x: 4.5, y: 15.0, z: 1.5, w: 0),
-                "inputGVector": CIVector(x: 3.3, y: 11.0, z: 1.1, w: 0),
-                "inputBVector": CIVector(x: 0.9, y: 3.0, z: 0.3, w: 0),
-                "inputBiasVector": CIVector(x: -19.7, y: -14.5, z: -4.0, w: 0)
+                "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputGVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputBVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+              ]
+            )
+            let lapWeights: [CGFloat] = [
+              -1, -3, -4, -3, -1,
+              -3,  0,  6,  0, -3,
+              -4,  6, 20,  6, -4,
+              -3,  0,  6,  0, -3,
+              -1, -3, -4, -3, -1,
+            ].map { $0 / 12.0 }
+            let conv = lumaImg.clampedToExtent().applyingFilter(
+              "CIConvolution5X5",
+              parameters: [
+                "inputWeights": CIVector(values: lapWeights, count: 25),
+                "inputBias": CGFloat(0.0),
+              ]
+            ).cropped(to: extent)
+            let noiseFloor = CGFloat(0.42 - pSens * 0.28)
+            let gain = CGFloat(2.4 + pSens * 2.2)
+            let tintRGB: (CGFloat, CGFloat, CGFloat)
+            switch pColor {
+            case "red": tintRGB = (1.0, 0.16, 0.14)
+            case "green": tintRGB = (0.20, 0.98, 0.34)
+            case "white": tintRGB = (1.0, 1.0, 1.0)
+            default: tintRGB = (0.98, 0.72, 0.18)
+            }
+            let edges = conv.applyingFilter(
+              "CIColorMatrix",
+              parameters: [
+                "inputRVector": CIVector(x: tintRGB.0 * gain, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: tintRGB.1 * gain, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: tintRGB.2 * gain, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputBiasVector": CIVector(
+                  x: -tintRGB.0 * noiseFloor * gain,
+                  y: -tintRGB.1 * noiseFloor * gain,
+                  z: -tintRGB.2 * noiseFloor * gain,
+                  w: 1
+                ),
               ]
             ).applyingFilter(
               "CIColorClamp",
               parameters: [
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
-                "inputMaxComponents": CIVector(x: 0.9, y: 0.66, z: 0.22, w: 1)
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
               ]
             )
-            displayImage = hotMask.applyingFilter(
-              "CIScreenBlendMode",
-              parameters: [kCIInputBackgroundImageKey: displayImage]
-            ).cropped(to: extent)
-          }
-          if peaking {
-            let edges = displayImage.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 3.5])
-              .applyingFilter(
-                "CIColorMatrix",
-                parameters: [
-                  "inputRVector": CIVector(x: 0.95, y: 0, z: 0, w: 0),
-                  "inputGVector": CIVector(x: 0, y: 0.68, z: 0, w: 0),
-                  "inputBVector": CIVector(x: 0, y: 0, z: 0.20, w: 0)
-                ]
-              )
             displayImage = edges.applyingFilter(
-              "CIAdditionCompositing",
+              "CIScreenBlendMode",
               parameters: [kCIInputBackgroundImageKey: displayImage]
             ).cropped(to: extent)
           }
@@ -14528,6 +14818,91 @@ final class NativeCinemaCameraEngine: NSObject,
     return buf
   }
 
+  /// Perceptual CIE L* lightness (0...1) from sRGB (matches Blackmagic Camera's
+  /// `false_color_effect.glsl` perceptual exposure pipeline).
+  private static func cieLStar(r: Double, g: Double, b: Double) -> Double {
+    func toLin(_ v: Double) -> Double {
+      v <= 0.04045 ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4)
+    }
+    let y = 0.212639 * toLin(r) + 0.715169 * toLin(g) + 0.072192 * toLin(b)
+    let lstar = (y <= 0.008856451679)
+      ? (y * 903.296296296)
+      : (pow(y, 1.0 / 3.0) * 116.0 - 16.0)
+    return min(max(lstar / 100.0, 0.0), 1.0)
+  }
+
+  /// Cached 16x16 diagonal stripe tile for animated marching Zebra stripes.
+  private static func zebraStripeTile() -> CIImage {
+    if let cached = zebraStripeTileCache { return cached }
+    let dim = 16
+    var bytes = [UInt8](repeating: 0, count: dim * dim * 4)
+    for y in 0..<dim {
+      for x in 0..<dim {
+        let onStripe = ((x + y) % dim) < 6
+        let off = (y * dim + x) * 4
+        if onStripe {
+          bytes[off] = 255
+          bytes[off + 1] = 255
+          bytes[off + 2] = 255
+          bytes[off + 3] = 255
+        }
+      }
+    }
+    let data = Data(bytes)
+    let tile = CIImage(
+      bitmapData: data,
+      bytesPerRow: dim * 4,
+      size: CGSize(width: dim, height: dim),
+      format: .RGBA8,
+      colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+    )
+    zebraStripeTileCache = tile
+    return tile
+  }
+
+  /// Cached 33³ color-coded Zebra mask cube (Highlight Clip / Skin Tone 52% / Mid-Grey 40%).
+  private static func zebraMaskCube(mode: String, threshold: Double) -> Data? {
+    let key = "\(mode)|\(Int((threshold * 100.0).rounded()))"
+    if let cached = zebraMaskCubeCache[key] { return cached }
+    let n = 33
+    let last = Double(n - 1)
+    var vals = [Float]()
+    vals.reserveCapacity(n * n * n * 4)
+    for bi in 0..<n {
+      for gi in 0..<n {
+        for ri in 0..<n {
+          let l = cieLStar(
+            r: Double(ri) / last,
+            g: Double(gi) / last,
+            b: Double(bi) / last
+          )
+          let rgba: (Float, Float, Float, Float)
+          if l >= threshold {
+            // Overexposure / Highlight clip -> vivid crimson-red stripes
+            rgba = (0.95 * 0.88, 0.18 * 0.88, 0.14 * 0.88, 0.88)
+          } else if mode == "skin" && l >= 0.5117 && l <= 0.5342 {
+            // Blackmagic +1 Stop Skin-Tone IRE zone -> warm rose-pink stripes
+            rgba = (0.96 * 0.85, 0.62 * 0.85, 0.72 * 0.85, 0.85)
+          } else if mode == "midGrey" && l >= 0.3955 && l <= 0.4189 {
+            // Blackmagic 18% Middle Grey IRE zone -> crisp emerald-green stripes
+            rgba = (0.24 * 0.85, 0.94 * 0.85, 0.34 * 0.85, 0.85)
+          } else {
+            rgba = (0.0, 0.0, 0.0, 0.0)
+          }
+          vals.append(rgba.0); vals.append(rgba.1); vals.append(rgba.2); vals.append(rgba.3)
+        }
+      }
+    }
+    let data = vals.withUnsafeBufferPointer { Data(buffer: $0) }
+    if zebraMaskCubeCache.count > 12 { zebraMaskCubeCache.removeAll() }
+    zebraMaskCubeCache[key] = data
+    return data
+  }
+
+  /// Blackmagic SMPTE CIE L* False Color 33³ cube:
+  /// - Red (>96.8%): Highlight clip | Yellow (89.9-96.8%): Near clip
+  /// - Pink (61.4-65.3%): +1 Stop Ideal Skin Tone | Green (46.0-48.0%): 18% Mid Grey
+  /// - Blue (15.5-20.0%): Deep Shadow | Purple (<15.5%): Crushed Black
   private static func falseColorCube() -> Data? {
     if let cached = falseColorCubeCache { return cached }
     let n = 33
@@ -14537,15 +14912,28 @@ final class NativeCinemaCameraEngine: NSObject,
     for bi in 0..<n {
       for gi in 0..<n {
         for ri in 0..<n {
-          let y = 0.2126 * Double(ri) / last + 0.7152 * Double(gi) / last + 0.0722 * Double(bi) / last
+          let l = cieLStar(
+            r: Double(ri) / last,
+            g: Double(gi) / last,
+            b: Double(bi) / last
+          )
+          let g = Float(l)
           let rgb: (Float, Float, Float)
-          if y < 0.05 { rgb = (0.45, 0.05, 0.75) }
-          else if y < 0.15 { rgb = (0.10, 0.35, 0.90) }
-          else if y >= 0.38 && y <= 0.45 { rgb = (0.15, 0.80, 0.25) }
-          else if y >= 0.55 && y <= 0.68 { rgb = (0.95, 0.52, 0.68) }
-          else if y >= 0.82 && y < 0.94 { rgb = (0.95, 0.85, 0.15) }
-          else if y >= 0.94 { rgb = (0.98, 0.12, 0.12) }
-          else { let g = Float(y); rgb = (g, g, g) }
+          if l > 0.9682 { rgb = (0.886, 0.055, 0.012) }            // Red (Clip)
+          else if l > 0.8986 { rgb = (0.992, 0.976, 0.106) }       // Yellow (Near Clip)
+          else if l > 0.8752 { rgb = (g, g, g) }                   // Border
+          else if l > 0.6764 { rgb = (g, g, g) }
+          else if l > 0.6530 { rgb = (g, g, g) }                   // Pink border
+          else if l > 0.6139 { rgb = (0.949, 0.710, 0.741) }       // Pink (+1 Stop Skin)
+          else if l > 0.5905 { rgb = (g, g, g) }                   // Pink border
+          else if l > 0.5032 { rgb = (g, g, g) }
+          else if l > 0.4797 { rgb = (g, g, g) }                   // Green border
+          else if l > 0.4597 { rgb = (0.306, 1.000, 0.145) }       // Green (18% Mid Grey)
+          else if l > 0.4363 { rgb = (g, g, g) }                   // Green border
+          else if l > 0.2239 { rgb = (g, g, g) }
+          else if l > 0.2004 { rgb = (g, g, g) }                   // Blue border
+          else if l > 0.1549 { rgb = (0.118, 0.000, 0.863) }       // Blue (Deep Shadow)
+          else { rgb = (1.000, 0.059, 1.000) }                     // Purple (Crushed Black)
           vals.append(rgb.0); vals.append(rgb.1); vals.append(rgb.2); vals.append(1.0)
         }
       }

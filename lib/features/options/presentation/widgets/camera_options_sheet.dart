@@ -882,11 +882,12 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             final selected = state.resolution == res;
             return Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 2.5),
                 child: _PillChoice(
                   label: res.label,
                   selected: selected,
                   enabled: !isBusy,
+                  compact: true,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     notifier.setResolution(res);
@@ -896,19 +897,85 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             );
           }).toList(),
         ),
+        if (state.resolution.isOpenGate) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: AppTheme.cinemaAmber.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: AppTheme.cinemaAmber.withValues(alpha: 0.45),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.aspect_ratio_rounded,
+                  size: 14,
+                  color: AppTheme.cinemaAmber,
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    s.isId
+                        ? 'Open Gate 4032×3024 (4:3 penuh, maks 30fps)'
+                        : 'Open Gate 4032×3024 (full 4:3 sensor, max 30fps)',
+                    style: const TextStyle(
+                      color: AppTheme.cinemaAmber,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setOpenGateDualGuideEnabled(
+                      !state.openGateDualGuideEnabled,
+                    );
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: state.openGateDualGuideEnabled
+                          ? AppTheme.cinemaAmber
+                          : AppTheme.cardDark,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Text(
+                      '16:9+9:16',
+                      style: TextStyle(
+                        color: state.openGateDualGuideEnabled
+                            ? Colors.black
+                            : AppTheme.textSecondary,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         _SectionLabel(s.frameRate),
         const SizedBox(height: 8),
         Row(
           children: CaptureFrameRate.values.map((fps) {
             final selected = state.frameRate == fps;
+            final disabledForOpenGate =
+                state.resolution.isOpenGate && fps == CaptureFrameRate.fps60;
             return Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
                 child: _PillChoice(
                   label: '${fps.label} FPS',
                   selected: selected,
-                  enabled: !isBusy,
+                  enabled: !isBusy && !disabledForOpenGate,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     notifier.setFrameRate(fps);
@@ -917,6 +984,103 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               ),
             );
           }).toList(),
+        ),
+        const SizedBox(height: 12),
+        _SectionLabel(
+          s.isId ? 'STABILISASI VIDEO & OPTIK' : 'VIDEO STABILIZATION & OPTICS',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (final (key, label) in [
+              ('off', 'OFF'),
+              ('standard', 'STD'),
+              ('cinematic', 'CINE'),
+              ('extended', 'EXT'),
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                  child: _PillChoice(
+                    label: label,
+                    selected: state.stabilizationMode == key,
+                    enabled: !isBusy,
+                    compact: true,
+                    onTap: () {
+                      if (haptics) HapticFeedback.selectionClick();
+                      notifier.setStabilizationMode(key);
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _ToggleGrid(
+          haptics: haptics,
+          cards: [
+            _SwitchCardData(
+              title: s.isId
+                  ? 'Koreksi Distorsi Lensa'
+                  : 'Lens Distortion Fix',
+              subtitle: s.isId
+                  ? 'Luruskan pinggiran melengkung 0.5×'
+                  : 'Straighten 0.5× ultra-wide edges',
+              active: state.geometricDistortionEnabled,
+              onTap: () => notifier.setGeometricDistortionEnabled(
+                !state.geometricDistortionEnabled,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        // Torch Fill-Light Dimmer (10% - 100%)
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          decoration: BoxDecoration(
+            color: AppTheme.cardDark,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: AppTheme.hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    s.isId ? 'DIMMER LED TORCH' : 'TORCH FILL-LIGHT DIMMER',
+                    style: const TextStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  Text(
+                    '${(state.torchLevel * 100).round()}%',
+                    style: AppTheme.monoStyle(
+                      color: AppTheme.cinemaAmber,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(
+                height: 28,
+                child: Slider(
+                  value: state.torchLevel.clamp(0.10, 1.0),
+                  min: 0.10,
+                  max: 1.0,
+                  divisions: 9,
+                  activeColor: AppTheme.cinemaAmber,
+                  inactiveColor: Colors.white12,
+                  onChanged: (v) => notifier.setTorchLevel(v),
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 14),
         // Tahap 2 Metal Preview & Direct LUT Recording
@@ -1027,6 +1191,118 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             ),
           ],
         ),
+        if (state.zebraEnabled) ...[
+          const SizedBox(height: 10),
+          _SectionLabel(
+            s.isId ? 'ZEBRA MODE & AMBANG IRE' : 'ZEBRA MODE & IRE THRESHOLD',
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (key, label) in [
+                ('highlight', 'CLIP'),
+                ('skin', 'SKIN 52%'),
+                ('midGrey', 'GREY 40%'),
+              ])
+                _PillChoice(
+                  label: label,
+                  selected: state.zebraMode == key,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setZebraOptions(mode: key);
+                  },
+                ),
+              for (final thresh in [0.75, 0.85, 0.90, 0.95])
+                _PillChoice(
+                  label: '${(thresh * 100).round()}%',
+                  selected: (state.zebraThreshold - thresh).abs() < 0.02,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setZebraOptions(threshold: thresh);
+                  },
+                ),
+            ],
+          ),
+        ],
+        if (state.falseColorEnabled) ...[
+          const SizedBox(height: 10),
+          _SectionLabel('FALSE COLOR (CIE L* SMPTE)'),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: _PillChoice(
+                  label: 'POST-LUT',
+                  selected: !state.falseColorPreLut,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setFalseColorPreLut(false);
+                  },
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _PillChoice(
+                  label: 'PRE-LUT (SENSOR)',
+                  selected: state.falseColorPreLut,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setFalseColorPreLut(true);
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            s.isId
+                ? 'Ungu <15% · Biru 15–20% · Hijau 46–48% Grey · Pink 61–65% Kulit · Merah >97%'
+                : 'Purple <15% · Blue 15–20% · Green 46–48% Grey · Pink 61–65% Skin · Red >97%',
+            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 9.5),
+          ),
+        ],
+        if (state.focusPeakingEnabled) ...[
+          const SizedBox(height: 10),
+          _SectionLabel(
+            s.isId ? 'FOCUS PEAKING 5×5' : 'FOCUS PEAKING 5×5 LAPLACIAN',
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (key, label) in [
+                ('amber', 'AMBER'),
+                ('red', 'RED'),
+                ('green', 'GREEN'),
+                ('white', 'WHITE'),
+              ])
+                _PillChoice(
+                  label: label,
+                  selected: state.peakingColor == key,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setPeakingOptions(color: key);
+                  },
+                ),
+              for (final (val, label) in [
+                (0.35, 'LOW'),
+                (0.65, 'MED'),
+                (0.95, 'HIGH'),
+              ])
+                _PillChoice(
+                  label: label,
+                  selected: (state.peakingSensitivity - val).abs() < 0.12,
+                  onTap: () {
+                    if (haptics) HapticFeedback.selectionClick();
+                    notifier.setPeakingOptions(sensitivity: val);
+                  },
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 16),
         WatermarkFramePicker(
           selectedStyle: state.watermarkStyle,
@@ -1121,6 +1397,7 @@ class _PillChoice extends StatelessWidget {
   final String label;
   final bool selected;
   final bool enabled;
+  final bool compact;
   final VoidCallback onTap;
 
   const _PillChoice({
@@ -1128,6 +1405,7 @@ class _PillChoice extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.enabled = true,
+    this.compact = false,
   });
 
   @override
@@ -1136,7 +1414,10 @@ class _PillChoice extends StatelessWidget {
       onTap: enabled ? onTap : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 6 : 12,
+          vertical: 9,
+        ),
         decoration: BoxDecoration(
           color: selected
               ? AppTheme.cinemaAmber.withValues(alpha: 0.16)

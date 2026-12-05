@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.12.0 PRO';
+  static const String appVersion = '3.13.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,25 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.12.0 PRO',
+        version: 'v3.13.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Open Gate 4:3 (4032×3024) + Dual Safe-Frame Guide (16:9 & 9:16): rekam seluruh area sensor 4:3 secara penuh (24/30fps) lewat `.inputPriority` lengkap dengan garis bantu simultan 16:9 (YouTube) & 9:16 (Reels/TikTok) yang presisi menempel pada bingkai 4:3 — 1 kali take siap potong horizontal & vertikal tanpa kehilangan resolusi',
+                'Blackmagic-Grade DOP Overlays (Zebra Animasi, False Color CIE L*, Focus Peaking 5×5): Zebra stripes diagonal bergerak dengan 3 mode (Highlight Clip 75–95%, Skin Tone +1 Stop 52% IRE, Mid-Grey 40% IRE); False Color perseptual CIE L* standar SMPTE 6-band dengan pilihan Post-LUT vs Pre-LUT (Sensor); Focus Peaking 5×5 Laplacian ber-noise-floor dengan 4 warna (Amber/Red/Green/White) & 3 sensitivitas (Low/Med/High)',
+                '4-Level Stabilisasi Video (OFF / STD / CINE / EXT) & Koreksi Distorsi Lensa 0.5×: matikan EIS total saat pakai tripod/gimbal atau pilih Cinematic/Extended untuk handheld halus, plus sakelar `Lens Distortion Fix` khusus meluruskan pinggiran melengkung lensa Ultra-Wide 0.5×',
+                'Dimmer LED Torch (10%–100%), Sisa Menit Rekam Live, Badge REC/MON LUT & Thermal/Drop-Frame Guard: atur kecerahan lampu LED sebagai fill light halus lewat slider atau tap pill `LED XX%`, pantau sisa menit rekam (`~XXm`), status `REC LUT` / `MON LUT`, serta peringatan otomatis `WARM / OVERHEAT` dan `DROP X` saat merekam',
+              ]
+            : const [
+                'Open Gate 4:3 (4032×3024) + Dual Safe-Frame Guide (16:9 & 9:16): capture the full 4:3 iPhone sensor readout (24/30fps via `.inputPriority`) with pixel-aligned simultaneous 16:9 (YouTube) & 9:16 (Reels/TikTok) safe-frame guides — shoot once, deliver both horizontal & vertical',
+                'Blackmagic-Grade DOP Overlays (Animated Zebra, CIE L* False Color, 5×5 Laplacian Peaking): diagonal marching Zebra with 3 modes (Highlight Clip 75–95%, +1 Stop Skin 52% IRE, Mid-Grey 40% IRE); perceptual CIE L* SMPTE 6-band False Color with Post-LUT vs Pre-LUT (Sensor) switch; 5×5 Laplacian Focus Peaking with 4 colors (Amber/Red/Green/White) & Low/Med/High sensitivity',
+                '4-Level Video Stabilization (OFF / STD / CINE / EXT) & 0.5× Geometric Distortion Fix: turn EIS fully OFF for tripod/gimbal work or choose Standard/Cinematic/Extended, plus hardware Ultra-Wide `0.5×` distortion correction toggle',
+                'Torch Fill-Light Dimmer (10%–100%), Live Remaining Runtime, REC/MON LUT Badge & Thermal/Drop-Frame Guard: dim the rear LED smoothly as a fill light via slider or tappable `LED XX%` HUD chip, monitor live remaining minutes (`~XXm`), `REC LUT` / `MON LUT` status, and automatic `WARM / OVERHEAT` + `DROP X` recording alerts',
+              ],
+      ),
+      (
+        version: 'v3.12.0 PRO',
+        tag: 'GALLERY+',
         items: isId
             ? const [
                 'Hapus Cepat + Urungkan (Undo 3.5 Detik) di Preview Pasca-Take & Gallery: tidak perlu masuk Gallery lagi untuk buang take gagal — cukup 1 tap Hapus langsung di layar preview, lengkap dengan tombol Urungkan (Undo) selama 3.5 detik tanpa menyalin file besar ke RAM',
