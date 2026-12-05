@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.14.1 PRO';
+  static const String appVersion = '3.14.2 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.14.1 PRO',
+        version: 'v3.14.2 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Zoom Lensa Aktif Saat Rekam (`24 ↔ 35 ↔ 48 ↔ 77mm`, atau `13 → 77mm` jika mulai dari 0.5×): tombol panjang fokal kini tetap merespons baik ketuk cepat maupun tahan-lama servo zoom ramp di tengah rekaman tanpa menghentikan sensor',
+                'Ergonomi Tombol Bawah Lebih Nyaman: posisi baris tombol lensa di viewfinder & dek shutter bawah (`Pause · REC · M · Flip`) dinaikkan agar lebih nyaman dijangkau ibu jari dan aman dari bar gestur bawah iPhone',
+              ]
+            : const [
+                'Live Focal-Length Zoom While Recording (`24 ↔ 35 ↔ 48 ↔ 77mm`, or full `13 → 77mm` when starting on 0.5×): lens pills now stay responsive during active video recording for both tap zoom cuts and long-press smooth servo ramps without session drops',
+                'Improved Lower Deck Ergonomics: lifted the viewfinder lens bar and bottom shutter deck (`Pause · REC · M · Flip`) clear of the bottom iOS gesture edge for effortless thumb reach',
+              ],
+      ),
+      (
+        version: 'v3.14.1 PRO',
+        tag: 'LUT FIX',
         items: isId
             ? const [
                 'Perbaikan Presisi LUT & Bayangan Gelap (65³ Master Direct + Preview Metal 16-Bit RGBAh): menghapus pass `33³` shadow shaper yang memicu garis/cat air di bayangan gelap, beralih ke sampling kubus `65³` langsung + `previewContext` `RGBAh`, menyesuaikan eksposur & transisi skin tone `Nocturne 200T` & `Orange & Teal`, memperbaiki `Mix` slider di Live Preview/Video, serta mengurangi panas GPU saat rekam',

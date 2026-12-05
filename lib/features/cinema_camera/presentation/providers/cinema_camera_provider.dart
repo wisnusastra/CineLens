@@ -1451,6 +1451,79 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     );
   }
 
+  /// Handles tapping or long-pressing a focal-length pill (`13 · 24 · 35 · 48 · 77mm`).
+  /// - When idle: switches to the crisp physical optical sensor (or smooth ramps on same sensor).
+  /// - While recording: zooms seamlessly on the active sensor (`24 ↔ 35 ↔ 48 ↔ 77mm`,
+  ///   or full `13 → 77mm` if recording started on `13mm`) with zero frame drops!
+  Future<String?> selectLensOrZoom(
+    int optionIndex, {
+    bool smoothRamp = false,
+  }) async {
+    final current = state.valueOrNull;
+    if (current == null ||
+        optionIndex < 0 ||
+        optionIndex >= current.backLenses.length) {
+      return null;
+    }
+
+    final target = current.backLenses[optionIndex];
+    final activeIdx =
+        current.activeBackLensIndex.clamp(0, current.backLenses.length - 1);
+    final activeLens = current.backLenses[activeIdx];
+    final activeBaseId = activeLens.id.split('#').first;
+    final targetBaseId = target.id.split('#').first;
+    final isRecording =
+        current.isRecordingVideo || _nativeRecording || _proResRecording;
+
+    if (!isRecording) {
+      if (smoothRamp && targetBaseId == activeBaseId) {
+        final z = target.initialZoom.clamp(current.minZoom, current.maxZoom);
+        state = AsyncData(
+          current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z),
+        );
+        await rampZoomTo(z);
+        return 'ok';
+      }
+      await switchBackLens(optionIndex);
+      return 'ok';
+    }
+
+    // Active recording path: zoom smoothly/instantly without disrupting AVCaptureSession.
+    final baseLens = current.backLenses.firstWhere(
+      (l) => l.id.split('#').first == activeBaseId && !l.id.contains('#'),
+      orElse: () => activeLens,
+    );
+
+    if (targetBaseId == activeBaseId) {
+      final z = target.initialZoom.clamp(current.minZoom, current.maxZoom);
+      state = AsyncData(
+        current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z),
+      );
+      if (smoothRamp) {
+        await rampZoomTo(z);
+      } else {
+        await setZoomLevel(z);
+      }
+      return 'ok';
+    }
+
+    if (target.focalMm >= baseLens.focalMm && baseLens.focalMm > 0) {
+      final eqZoom = ((target.focalMm / baseLens.focalMm) * baseLens.initialZoom)
+          .clamp(current.minZoom, current.maxZoom);
+      state = AsyncData(
+        current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: eqZoom),
+      );
+      if (smoothRamp) {
+        await rampZoomTo(eqZoom);
+      } else {
+        await setZoomLevel(eqZoom);
+      }
+      return 'ok';
+    }
+
+    return 'wider_locked:${baseLens.focalMm}';
+  }
+
   /// Switches directly to another physical optical back lens (`0.5×` / `1×` /
   /// `2×` / `3×`) on the single owned native `AVCaptureSession`.
   Future<void> switchBackLens(int optionIndex) async {

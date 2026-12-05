@@ -979,7 +979,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             Positioned(
               left: 0,
               right: 0,
-              bottom: 50,
+              bottom: 58,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -1028,7 +1028,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           Positioned(
             left: 10,
             right: 10,
-            bottom: 10,
+            bottom: 16,
             child: _buildViewfinderBottomRow(state, options.hapticFeedback),
           ),
         ] else if (!zenMode && isLandscape) ...[
@@ -1484,12 +1484,15 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   children: [
                     for (var i = 0; i < state.backLenses.length; i++)
                       GestureDetector(
-                        onTap: state.isRecordingVideo
-                            ? null
-                            : () {
-                                if (haptics) HapticFeedback.selectionClick();
-                                _notifier.switchBackLens(i);
-                              },
+                        onTap: () => _onTapBackLens(i, state, haptics),
+                        onLongPress: state.zoomRampSpeed > 0.2
+                            ? () => _onTapBackLens(
+                                  i,
+                                  state,
+                                  haptics,
+                                  smoothRamp: true,
+                                )
+                            : null,
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 140),
                           padding: const EdgeInsets.symmetric(
@@ -1537,6 +1540,45 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         ),
       ],
     );
+  }
+
+  Future<void> _onTapBackLens(
+    int index,
+    CinemaCameraState state,
+    bool haptics, {
+    bool smoothRamp = false,
+  }) async {
+    if (haptics) {
+      if (smoothRamp) {
+        HapticFeedback.mediumImpact();
+      } else {
+        HapticFeedback.selectionClick();
+      }
+    }
+    final res = await _notifier.selectLensOrZoom(
+      index,
+      smoothRamp: smoothRamp,
+    );
+    if (!mounted) return;
+    if (state.isRecordingVideo || smoothRamp) {
+      _flashZoomIndicator();
+    }
+    if (res != null && res.startsWith('wider_locked:')) {
+      final baseMm = res.split(':').last;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Merekam aktif dari ${baseMm}mm — zoom lancar ke atas. Mulai di 13mm (0.5×) untuk jangkauan penuh.',
+              style: const TextStyle(fontSize: 12),
+            ),
+            backgroundColor: AppTheme.cardDark,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(milliseconds: 2200),
+          ),
+        );
+    }
   }
 
   Widget _buildViewfinderBottomRow(CinemaCameraState state, bool haptics) {
@@ -1598,36 +1640,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                         children: [
                           for (var i = 0; i < state.backLenses.length; i++)
                             GestureDetector(
-                              onTap: state.isRecordingVideo
-                                  ? null
-                                  : () {
-                                      if (haptics) {
-                                        HapticFeedback.selectionClick();
-                                      }
-                                      _notifier.switchBackLens(i);
-                                    },
+                              onTap: () => _onTapBackLens(i, state, haptics),
                               onLongPress: state.zoomRampSpeed > 0.2
-                                  ? () {
-                                      if (haptics) {
-                                        HapticFeedback.mediumImpact();
-                                      }
-                                      final lens = state.backLenses[i];
-                                      final activeId = state.backLenses.isNotEmpty
-                                          ? state.backLenses[state
-                                                  .activeBackLensIndex
-                                                  .clamp(
-                                                      0,
-                                                      state.backLenses.length -
-                                                          1)]
-                                              .id
-                                          : '';
-                                      if (lens.id.split('#').first ==
-                                          activeId.split('#').first) {
-                                        _notifier.rampZoomTo(lens.initialZoom);
-                                      } else if (!state.isRecordingVideo) {
-                                        _notifier.switchBackLens(i);
-                                      }
-                                    }
+                                  ? () => _onTapBackLens(
+                                        i,
+                                        state,
+                                        haptics,
+                                        smoothRamp: true,
+                                      )
                                   : null,
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 140),
@@ -1715,12 +1735,15 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       ),
       child: SafeArea(
         top: false,
+        minimum: isLandscape
+            ? EdgeInsets.zero
+            : const EdgeInsets.only(bottom: 14),
         child: Padding(
           padding: EdgeInsets.fromLTRB(
             0,
-            isLandscape ? 6 : 10,
+            isLandscape ? 6 : 8,
             0,
-            isLandscape ? 6 : 10,
+            isLandscape ? 6 : 18,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1737,14 +1760,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   onDeleteCustomTone: _confirmDeleteTone,
                   compact: isLandscape,
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 5),
                 _buildRecipeRow(state, haptics),
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 _buildMixSlider(state, s),
               ],
               const SizedBox(height: 4),
               _buildModeSelector(state, s, haptics),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 22),
                 child: _buildShutterRow(state, haptics, isLandscape),
