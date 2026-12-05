@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.11.1 PRO';
+  static const String appVersion = '3.11.2 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.11.1 PRO',
+        version: 'v3.11.2 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Border Putih Berpendar di Pinggir Output Foto & Video: menghapus efek clampedToExtent() pada mask Halation/Bloom (diganti bantalan hitam murni di luar bingkai) + mengunci alpha 100% solid sebelum CIColorMatrix sehingga tepi foto/video tidak lagi memunculkan bingkai putih kabur saat Halation, Bloom, Clarity, Texture, atau Sharpen aktif',
+                'Edge Clamping Filter Spasial & Ekspor JPEG Solid: menambahkan clampedToExtent() sebelum CISharpenLuminance, CIUnsharpMask, CINoiseReduction, dan penskalaan preview + memaksa alpha solid (settingAlphaOne) sebelum encoding JPEG agar ujung frame tetap tajam dan bersih tanpa halo putih',
+                'Perbaikan Akurasi Blending (FilmLook.scaled & PhotoEditor.mix): menghilangkan double-premultiplication pada CIColorMatrix sehingga campuran LUT, Clarity/Texture negatif, dan efek film tampil linier sesuai persentase slider tanpa penggelapan palsu',
+              ]
+            : const [
+                'Fixed White Glowing Edge Border on Exported Photos & Videos: replaced clampedToExtent() on Halation/Bloom glow masks with pure black padding outside the frame and enforced opaque alpha before CIColorMatrix so edges never develop a soft white halo',
+                'Spatial Filter Edge Clamping & Opaque JPEG Export: wrapped CISharpenLuminance, CIUnsharpMask, CINoiseReduction, and scaled previews with clampedToExtent() + enforced opaque alpha (settingAlphaOne) before JPEG encoding to prevent white edge bleeding',
+                'Linear Blend Accuracy (FilmLook.scaled & PhotoEditor.mix): fixed Core Image CIColorMatrix double-premultiplication so partial LUT mixes and negative Clarity/Texture blend linearly without artificial darkening',
+              ],
+      ),
+      (
+        version: 'v3.11.1 PRO',
+        tag: 'MEMORY',
         items: isId
             ? const [
                 'Non-Destructive Edit Memory (Seperti Lightroom): setiap foto & video hasil edit (baik satuan maupun Batch Edit) kini menyimpan seluruh memori slider, Tone Curve, HSL, Color Grading, Film Tone, Halation & Bloom secara permanen — dibuka ulang setelah keluar aplikasi tetap menampilkan posisi slider aslinya tanpa double-grading',

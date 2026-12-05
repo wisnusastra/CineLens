@@ -2503,13 +2503,14 @@ final class ExportProgressReporter {
     // low-light ISP without introducing digital sharpening halos.
     let userAcutance = effects?.acutance ?? 0.0
     if !isRaw && userAcutance <= 0.005 {
-      output = output.applyingFilter(
+      let sharpExt = output.extent
+      output = output.clampedToExtent().applyingFilter(
         "CISharpenLuminance",
         parameters: [
           "inputSharpness": CGFloat(0.14),
           "inputRadius": CGFloat(0.50)
         ]
-      ).cropped(to: output.extent)
+      ).cropped(to: sharpExt)
     }
 
     // Optional anamorphic adapter desqueeze (1.33x / 1.55x horizontal stretch).
@@ -2634,9 +2635,10 @@ final class ExportProgressReporter {
       }
     }
 
+    let opaqueOutput = output.settingAlphaOne(in: output.extent)
     guard let cgImage = context.createCGImage(
-      output,
-      from: output.extent,
+      opaqueOutput,
+      from: opaqueOutput.extent,
       format: .RGBA8,
       colorSpace: colorSpace
     ) else {
@@ -5009,7 +5011,7 @@ struct FilmLook {
     //    foliage and micro-textures into mush). Apply only a single micro-radius
     //    luminance acutance pass when the user explicitly dials acutance > 0.
     if acutance > 0.005 {
-      output = output.applyingFilter(
+      output = output.clampedToExtent().applyingFilter(
         "CISharpenLuminance",
         parameters: [
           "inputSharpness": CGFloat(acutance * 0.35),
@@ -5122,15 +5124,18 @@ struct FilmLook {
     return output.cropped(to: extent)
   }
 
-  /// Premultiplied scale of an opaque image, used for partial mixes.
+  /// Premultiplied alpha scale of an opaque image, used for partial mixes.
+  /// Note: Core Image's `CIColorMatrix` automatically re-premultiplies RGB by
+  /// the resulting alpha `f`, so scaling ONLY `inputAVector` gives the exact
+  /// linear blend `f * top + (1 - f) * bottom` without darkening mid-values.
   static func scaled(_ image: CIImage, by factor: Double) -> CIImage {
-    let f = CGFloat(factor)
+    let f = CGFloat(min(max(factor, 0.0), 1.0))
     return image.applyingFilter(
       "CIColorMatrix",
       parameters: [
-        "inputRVector": CIVector(x: f, y: 0, z: 0, w: 0),
-        "inputGVector": CIVector(x: 0, y: f, z: 0, w: 0),
-        "inputBVector": CIVector(x: 0, y: 0, z: f, w: 0),
+        "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+        "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+        "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
         "inputAVector": CIVector(x: 0, y: 0, z: 0, w: f)
       ]
     )
@@ -5148,21 +5153,35 @@ struct FilmLook {
   /// Screens every requested glow over [base] with a single downscale, blur and
   /// upscale round trip.
   ///
-  /// Glow is a low-frequency effect, so evaluating it at a quarter of the
-  /// resolution is visually identical but roughly sixteen times cheaper per
-  /// pass. Video export used to run two full-resolution Lanczos glows per
-  /// frame, which is what made saving slow.
+  /// Key edge-hygiene guarantees (fixes white edge glow borders):
+  /// 1. Forces strict opaque alpha (`settingAlphaOne`) on `base` BEFORE
+  ///    `CIColorMatrix` so unpremultiplication can never divide by fractional
+  ///    edge alpha and explode edge pixels to pure white.
+  /// 2. Crops `extractedFull` strictly to `extent` and pads outside with SOLID
+  ///    BLACK (`0,0,0,1`) before downscale and Gaussian blur (never
+  ///    `clampedToExtent()` on a glow mask, which would repeat bright edge
+  ///    pixels infinitely outward and blur a white border back into the frame!).
   private static func glow(
     over base: CIImage,
     extent: CGRect,
     layers: [GlowLayer]
   ) -> CIImage {
-    // CRITICAL: Extract bright highlights at FULL resolution BEFORE 4× downscaling!
-    // Previously downscaling first averaged small streetlamps/speculars with dark
-    // neighbors, erasing them below the threshold so Halation & Bloom disappeared.
     let reduction = 4.0
-    let downscale = CGAffineTransform(scaleX: 1 / reduction, y: 1 / reduction)
-    let smallExtent = extent.applying(downscale)
+    let smallWidth = max(2.0, floor(extent.width / reduction))
+    let smallHeight = max(2.0, floor(extent.height / reduction))
+    let smallExtent = CGRect(x: 0, y: 0, width: smallWidth, height: smallHeight)
+    let sx = smallWidth / max(extent.width, 1.0)
+    let sy = smallHeight / max(extent.height, 1.0)
+    let downscale = CGAffineTransform(
+      a: sx,
+      b: 0,
+      c: 0,
+      d: sy,
+      tx: -extent.origin.x * sx,
+      ty: -extent.origin.y * sy
+    )
+    let opaqueBase = base.cropped(to: extent).settingAlphaOne(in: extent)
+    let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
 
     var combined: CIImage?
     for layer in layers {
@@ -5177,8 +5196,9 @@ struct FilmLook {
         )
       }
 
-      // Extract bright highlights at full resolution, then downscale + blur cheaply!
-      let extractedFull = base.applyingFilter(
+      // Extract bright highlights at full resolution on strictly opaque pixels,
+      // crop strictly to extent, and pad outside with pure black (0,0,0,1).
+      let extractedFull = opaqueBase.applyingFilter(
         "CIColorMatrix",
         parameters: [
           "inputRVector": row(layer.tint[0]),
@@ -5195,16 +5215,21 @@ struct FilmLook {
       ).applyingFilter(
         "CIColorClamp",
         parameters: [
-          "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+          "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
           "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
         ]
       )
+      .cropped(to: extent)
+      .composited(over: black)
 
       let extractedSmall = extractedFull
         .transformed(by: downscale)
         .cropped(to: smallExtent)
+        .composited(over: black)
 
-      let blurred = extractedSmall.clampedToExtent()
+      // Pad outside smallExtent with black (never clampedToExtent!) so blur
+      // behaves like a real lens inside a dark barrel with zero glowing borders.
+      let blurred = extractedSmall
         .applyingGaussianBlur(sigma: max(layer.sigma / reduction, 0.75))
         .cropped(to: smallExtent)
 
@@ -5220,17 +5245,28 @@ struct FilmLook {
       }
     }
 
-    guard let smallGlow = combined else { return base }
+    guard let smallGlow = combined else { return opaqueBase }
 
-    let upscale = CGAffineTransform(scaleX: reduction, y: reduction)
-    let upscaled = smallGlow.transformed(by: upscale).cropped(to: extent)
+    let upscale = CGAffineTransform(
+      a: extent.width / smallWidth,
+      b: 0,
+      c: 0,
+      d: extent.height / smallHeight,
+      tx: extent.origin.x,
+      ty: extent.origin.y
+    )
+    let upscaled = smallGlow
+      .clampedToExtent()
+      .transformed(by: upscale)
+      .cropped(to: extent)
 
     return upscaled
       .applyingFilter(
         "CIScreenBlendMode",
-        parameters: [kCIInputBackgroundImageKey: base]
+        parameters: [kCIInputBackgroundImageKey: opaqueBase]
       )
       .cropped(to: extent)
+      .settingAlphaOne(in: extent)
   }
 
   static func addGrain(
@@ -7420,15 +7456,17 @@ enum PhotoEditor {
     }
 
     // 6. Clarity and texture: local contrast with opposite signs softening.
+    // Clamp edges before spatial convolution so Clarity/Texture/Sharpen never
+    // bleed transparent black outside extent into a bright white edge halo!
     if abs(params.clarity) > 0.001 {
       if params.clarity > 0 {
-        output = output.applyingFilter(
+        output = output.clampedToExtent().applyingFilter(
           "CIUnsharpMask",
           parameters: [
             "inputRadius": 9.0 * scale + 1.0,
             "inputIntensity": 0.9 * params.clarity
           ]
-        )
+        ).cropped(to: extent)
       } else {
         let blurred = output.clampedToExtent()
           .applyingGaussianBlur(sigma: 2.0 * scale + 0.4)
@@ -7444,13 +7482,13 @@ enum PhotoEditor {
 
     if abs(params.texture) > 0.001 {
       if params.texture > 0 {
-        output = output.applyingFilter(
+        output = output.clampedToExtent().applyingFilter(
           "CIUnsharpMask",
           parameters: [
             "inputRadius": 1.6 * scale + 0.6,
             "inputIntensity": 0.7 * params.texture
           ]
-        )
+        ).cropped(to: extent)
       } else {
         let blurred = output.clampedToExtent()
           .applyingGaussianBlur(sigma: 0.8 * scale + 0.3)
@@ -7477,23 +7515,23 @@ enum PhotoEditor {
       ).cropped(to: extent)
     }
     if params.noiseReduction > 0.001 {
-      output = output.applyingFilter(
+      output = output.clampedToExtent().applyingFilter(
         "CINoiseReduction",
         parameters: [
           "inputNoiseLevel": 0.015 + params.noiseReduction * 0.045,
           "inputSharpness": 0.45
         ]
-      )
+      ).cropped(to: extent)
     }
     if params.sharpen > 0.001 {
       let radius = max(0.45, (0.45 + params.sharpenRadius * 1.45) * scale)
-      output = output.applyingFilter(
+      output = output.clampedToExtent().applyingFilter(
         "CISharpenLuminance",
         parameters: [
           "inputSharpness": params.sharpen * 0.95,
           "inputRadius": radius
         ]
-      )
+      ).cropped(to: extent)
     }
 
     return output.cropped(to: extent)
@@ -10050,16 +10088,21 @@ enum PhotoEditor {
     extent: CGRect
   ) -> CIImage {
     let alpha = CGFloat(min(max(amount, 0), 1))
-    let scaled = top.applyingFilter(
+    // Core Image's CIColorMatrix automatically re-premultiplies RGB by outA, so
+    // keeping R/G/B vectors at 1.0 and scaling only inputAVector gives an exact
+    // linear blend `alpha * top + (1 - alpha) * bottom` without darkening.
+    let scaled = top.cropped(to: extent).settingAlphaOne(in: extent).applyingFilter(
       "CIColorMatrix",
       parameters: [
-        "inputRVector": CIVector(x: alpha, y: 0, z: 0, w: 0),
-        "inputGVector": CIVector(x: 0, y: alpha, z: 0, w: 0),
-        "inputBVector": CIVector(x: 0, y: 0, z: alpha, w: 0),
+        "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+        "inputGVector": CIVector(x: 0, y: 1, z: 0, w: 0),
+        "inputBVector": CIVector(x: 0, y: 0, z: 1, w: 0),
         "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha)
       ]
     )
-    return scaled.composited(over: bottom).cropped(to: extent)
+    return scaled.composited(over: bottom.cropped(to: extent).settingAlphaOne(in: extent))
+      .cropped(to: extent)
+      .settingAlphaOne(in: extent)
   }
 
   private static let previewLock = NSLock()
@@ -10109,9 +10152,17 @@ enum PhotoEditor {
         let scaled: CIImage
         if longest > Double(maxDimension) {
           let factor = CGFloat(Double(maxDimension) / longest)
-          scaled = original.transformed(
-            by: CGAffineTransform(scaleX: factor, y: factor)
+          let targetRect = CGRect(
+            x: 0,
+            y: 0,
+            width: max(2.0, (extent.width * factor).rounded()),
+            height: max(2.0, (extent.height * factor).rounded())
           )
+          scaled = original
+            .transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
+            .clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: factor, y: factor))
+            .cropped(to: targetRect)
         } else {
           scaled = original
         }
@@ -10163,9 +10214,10 @@ enum PhotoEditor {
       ? CGColorSpace(name: CGColorSpace.sRGB)
       : (CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB))
     let ctx = forceSRGB ? AppDelegate.gradingContext : AppDelegate.p3GradingContext
+    let opaque = image.settingAlphaOne(in: extent)
     guard let cs = colorSpace,
           let cgImage = ctx.createCGImage(
-            image,
+            opaque,
             from: extent,
             format: .RGBA8,
             colorSpace: cs
@@ -14254,7 +14306,7 @@ final class NativeCinemaCameraEngine: NSObject,
         graded = FilmEngine.applyFilmicRollOff(to: graded, strength: effectiveRollOff).cropped(to: extent)
       }
       if look.acutance > 0.005 {
-        graded = graded.applyingFilter(
+        graded = graded.clampedToExtent().applyingFilter(
           "CISharpenLuminance",
           parameters: [
             "inputSharpness": min(look.acutance * 0.65, 0.65),
