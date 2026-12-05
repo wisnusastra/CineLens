@@ -94,6 +94,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       _evBiasTimer?.cancel();
       _lookSaveTimer?.cancel();
       _prefsSaveTimer?.cancel();
+      for (final timer in _pendingDeletes.values) {
+        timer.cancel();
+      }
+      _pendingDeletes.clear();
       horizonNotifier.dispose();
       audioPeakNotifier.dispose();
       liveScopeNotifier.dispose();
@@ -254,6 +258,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       hiRes48MP: proImaging.hiRes48MP,
       apertureFStop: proImaging.apertureFStop,
       volumeShutterEnabled: proImaging.volumeShutter,
+      autoPreviewAfterCapture: proImaging.autoPreviewAfterCapture,
       timerSeconds: proImaging.timerSeconds,
       highlightMeteringEnabled: proImaging.highlightMetering,
       anamorphicCrop: proImaging.anamorphicCrop,
@@ -872,6 +877,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final repo = ref.read(cinemaCameraRepositoryProvider);
     unawaited(repo.saveVolumeShutter(enabled));
     unawaited(repo.setVolumeShutterEnabled(enabled));
+  }
+
+  void setAutoPreviewAfterCapture(bool enabled) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(autoPreviewAfterCapture: enabled));
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .saveAutoPreviewAfterCapture(enabled),
+    );
   }
 
   void cycleTimerSeconds() {
@@ -2494,9 +2510,81 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     return VideoStopResult(path: savedPath, warning: warning);
   }
 
-  /// Loads the local gallery index. Used by the gallery screen.
-  Future<List<CapturedMedia>> loadCapturedMedia() {
-    return ref.read(cinemaCameraRepositoryProvider).loadCapturedMedia();
+  final Map<String, Timer> _pendingDeletes = <String, Timer>{};
+  final Set<String> _hiddenMediaKeys = <String>{};
+  String? _lastPendingDeletePath;
+
+  String? consumeLastPendingDeletePath() {
+    final p = _lastPendingDeletePath;
+    _lastPendingDeletePath = null;
+    return p;
+  }
+
+  static String _mediaKey(String path) {
+    final parts = path.split(RegExp(r'[/\\]'));
+    return parts.isEmpty ? path : parts.last;
+  }
+
+  /// Loads the local gallery index (excluding items currently in the 3.5s
+  /// deferred-delete undo window). Used by the gallery screen.
+  Future<List<CapturedMedia>> loadCapturedMedia() async {
+    final items =
+        await ref.read(cinemaCameraRepositoryProvider).loadCapturedMedia();
+    if (_hiddenMediaKeys.isEmpty) return items;
+    return items
+        .where((m) => !_hiddenMediaKeys.contains(_mediaKey(m.path)))
+        .toList();
+  }
+
+  Future<bool> toggleCapturedMediaFavorite({
+    String? id,
+    String? path,
+  }) {
+    return ref
+        .read(cinemaCameraRepositoryProvider)
+        .toggleCapturedMediaFavorite(id: id, path: path);
+  }
+
+  Future<void> deleteCapturedMediaByPath({
+    String? id,
+    String? path,
+  }) async {
+    await ref
+        .read(cinemaCameraRepositoryProvider)
+        .deleteCapturedMediaByPath(id: id, path: path);
+    await refreshLatestThumb();
+  }
+
+  /// Soft-hides a freshly deleted photo/video for 3.5 seconds so the user can
+  /// tap "Undo", then permanently removes it from disk + index if not undone.
+  void scheduleDeferredDelete({
+    String? id,
+    required String path,
+    VoidCallback? onCommitted,
+  }) {
+    final key = _mediaKey(path);
+    _pendingDeletes.remove(key)?.cancel();
+    _hiddenMediaKeys.add(key);
+    _lastPendingDeletePath = path;
+    unawaited(refreshLatestThumb());
+    _pendingDeletes[key] = Timer(const Duration(milliseconds: 3600), () {
+      _pendingDeletes.remove(key);
+      _hiddenMediaKeys.remove(key);
+      unawaited(
+        deleteCapturedMediaByPath(id: id, path: path).then((_) {
+          onCommitted?.call();
+        }),
+      );
+    });
+  }
+
+  /// Cancels a pending deferred delete during the Undo window.
+  void cancelDeferredDelete(String path) {
+    final key = _mediaKey(path);
+    _pendingDeletes.remove(key)?.cancel();
+    _hiddenMediaKeys.remove(key);
+    if (_lastPendingDeletePath == path) _lastPendingDeletePath = null;
+    unawaited(refreshLatestThumb());
   }
 
   Future<void> deleteCapturedMedia(CapturedMedia media) async {

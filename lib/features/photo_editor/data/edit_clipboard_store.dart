@@ -226,6 +226,11 @@ class EditClipboardStore {
     }
   }
 
+  static Future<Set<String>> loadEditedFileKeys() async {
+    final all = await _loadAllMediaEdits();
+    return all.keys.toSet();
+  }
+
   static Future<MediaEditMemory?> loadMediaEdit(String mediaPath) async {
     final key = fileKey(mediaPath);
     if (key.isEmpty) return null;

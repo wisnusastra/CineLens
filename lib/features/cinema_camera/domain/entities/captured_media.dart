@@ -20,6 +20,7 @@ class CapturedMedia {
   final double intensity;
   final bool isAnamorphic;
   final CapturedMediaSource source;
+  final bool isFavorite;
 
   const CapturedMedia({
     required this.id,
@@ -31,7 +32,26 @@ class CapturedMedia {
     required this.intensity,
     required this.isAnamorphic,
     this.source = CapturedMediaSource.capture,
+    this.isFavorite = false,
   });
+
+  CapturedMedia copyWith({
+    String? path,
+    bool? isFavorite,
+  }) {
+    return CapturedMedia(
+      id: id,
+      type: type,
+      path: path ?? this.path,
+      createdAt: createdAt,
+      toneId: toneId,
+      toneName: toneName,
+      intensity: intensity,
+      isAnamorphic: isAnamorphic,
+      source: source,
+      isFavorite: isFavorite ?? this.isFavorite,
+    );
+  }
 
   bool get isVideo => type == CapturedMediaType.video;
 
@@ -48,6 +68,7 @@ class CapturedMedia {
       'intensity': intensity,
       'isAnamorphic': isAnamorphic,
       'source': source.name,
+      'isFavorite': isFavorite,
     };
   }
 
@@ -78,6 +99,7 @@ class CapturedMedia {
       intensity: (json['intensity'] as num?)?.toDouble() ?? 1.0,
       isAnamorphic: json['isAnamorphic'] as bool? ?? false,
       source: source,
+      isFavorite: json['isFavorite'] == true,
     );
   }
 }

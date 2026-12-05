@@ -945,6 +945,16 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               onTap: () =>
                   notifier.setVolumeShutterEnabled(!state.volumeShutterEnabled),
             ),
+            _SwitchCardData(
+              title: s.isId ? 'Review Setelah Ambil' : 'Review After Capture',
+              subtitle: s.isId
+                  ? 'Buka preview instan pasca jepret/rekam'
+                  : 'Open instant preview after photo/video',
+              active: state.autoPreviewAfterCapture,
+              onTap: () => notifier.setAutoPreviewAfterCapture(
+                !state.autoPreviewAfterCapture,
+              ),
+            ),
           ],
         ),
         if (_audioInputs.isNotEmpty) ...[

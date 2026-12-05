@@ -1544,6 +1544,15 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     );
   }
 
+  String _fmtTrimSeconds(double sec) {
+    final safe = sec.isFinite ? sec.clamp(0.0, 35999.0) : 0.0;
+    final m = (safe ~/ 60).toString().padLeft(2, '0');
+    final rem = safe - (safe ~/ 60) * 60;
+    final whole = rem.floor().toString().padLeft(2, '0');
+    final tenths = ((rem - rem.floor()) * 10).floor();
+    return '$m:$whole.$tenths';
+  }
+
   Widget _buildVideoScrubBar() {
     String fmt(double sec) {
       final total = sec.round().clamp(0, 35999);
@@ -1552,8 +1561,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       return '$m:$s';
     }
 
+    final isTrimmed = _edit.trimStart > 0.002 || _edit.trimEnd < 0.998;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 4),
       child: Row(
         children: [
           Text(
@@ -1593,6 +1603,51 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               color: AppTheme.textSecondary,
               fontSize: 10,
               fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _tab = 10);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: isTrimmed
+                    ? AppTheme.cinemaAmber.withValues(alpha: 0.18)
+                    : AppTheme.cardDark,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: isTrimmed ? AppTheme.cinemaAmber : AppTheme.hairline,
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.content_cut_rounded,
+                    size: 11,
+                    color: isTrimmed
+                        ? AppTheme.cinemaAmber
+                        : AppTheme.textSecondary,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    isTrimmed
+                        ? '${((_edit.trimEnd - _edit.trimStart) * _videoDurationSeconds).toStringAsFixed(1)}s'
+                        : 'TRIM',
+                    style: AppTheme.monoStyle(
+                      color: isTrimmed
+                          ? AppTheme.cinemaAmber
+                          : AppTheme.textSecondary,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ],
@@ -3627,13 +3682,20 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     final s = AppStrings.of(context);
     return _scroll([
       if (_isVideo) ...[
-        _sectionLabel(s.videoTrim),
+        _sectionLabel(
+          _videoDurationSeconds > 0.2
+              ? '${s.videoTrim} · '
+                  '${((_edit.trimEnd - _edit.trimStart) * _videoDurationSeconds).toStringAsFixed(1)}s'
+              : s.videoTrim,
+        ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
               Text(
-                '${(_edit.trimStart * 100).round()}%',
+                _videoDurationSeconds > 0.2
+                    ? _fmtTrimSeconds(_edit.trimStart * _videoDurationSeconds)
+                    : '${(_edit.trimStart * 100).round()}%',
                 style: AppTheme.monoStyle(
                   color: AppTheme.cinemaAmber,
                   fontSize: 10.5,
@@ -3647,13 +3709,28 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                   max: 1.0,
                   activeColor: AppTheme.cinemaAmber,
                   inactiveColor: Colors.white12,
-                  onChanged: (range) => _update(
-                    _edit.copyWith(trimStart: range.start, trimEnd: range.end),
-                  ),
+                  onChanged: (range) {
+                    final prevStart = _edit.trimStart;
+                    final prevEnd = _edit.trimEnd;
+                    _update(
+                      _edit.copyWith(trimStart: range.start, trimEnd: range.end),
+                    );
+                    if (_videoDurationSeconds > 0.2) {
+                      final movedStart =
+                          (range.start - prevStart).abs() >=
+                          (range.end - prevEnd).abs();
+                      final targetSec =
+                          (movedStart ? range.start : range.end) *
+                              _videoDurationSeconds;
+                      _onVideoScrubChanged(targetSec);
+                    }
+                  },
                 ),
               ),
               Text(
-                '${(_edit.trimEnd * 100).round()}%',
+                _videoDurationSeconds > 0.2
+                    ? _fmtTrimSeconds(_edit.trimEnd * _videoDurationSeconds)
+                    : '${(_edit.trimEnd * 100).round()}%',
                 style: AppTheme.monoStyle(
                   color: AppTheme.cinemaAmber,
                   fontSize: 10.5,

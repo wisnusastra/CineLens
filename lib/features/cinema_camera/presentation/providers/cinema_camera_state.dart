@@ -172,6 +172,7 @@ class CinemaCameraState {
   final bool cinematicRackedToBg;
   final Offset lastFocusNormalized;
   final bool volumeShutterEnabled;
+  final bool autoPreviewAfterCapture;
   final int timerSeconds;
   final int hardwareShutterTick;
 
@@ -278,6 +279,7 @@ class CinemaCameraState {
     this.cinematicRackedToBg = false,
     this.lastFocusNormalized = const Offset(0.5, 0.5),
     this.volumeShutterEnabled = true,
+    this.autoPreviewAfterCapture = true,
     this.timerSeconds = 0,
     this.hardwareShutterTick = 0,
     this.liveMetalEnabled = false,
@@ -543,6 +545,7 @@ class CinemaCameraState {
     bool? cinematicRackedToBg,
     Offset? lastFocusNormalized,
     bool? volumeShutterEnabled,
+    bool? autoPreviewAfterCapture,
     int? timerSeconds,
     int? hardwareShutterTick,
     bool? liveMetalEnabled,
@@ -643,6 +646,8 @@ class CinemaCameraState {
       cinematicRackedToBg: cinematicRackedToBg ?? this.cinematicRackedToBg,
       lastFocusNormalized: lastFocusNormalized ?? this.lastFocusNormalized,
       volumeShutterEnabled: volumeShutterEnabled ?? this.volumeShutterEnabled,
+      autoPreviewAfterCapture:
+          autoPreviewAfterCapture ?? this.autoPreviewAfterCapture,
       timerSeconds: timerSeconds ?? this.timerSeconds,
       hardwareShutterTick: hardwareShutterTick ?? this.hardwareShutterTick,
       liveMetalEnabled: liveMetalEnabled ?? this.liveMetalEnabled,

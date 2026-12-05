@@ -350,6 +350,7 @@ class CinemaCameraRepository {
         bool directLutRecording,
         bool liveMetalPreview,
         String antiFlickerMode,
+        bool autoPreviewAfterCapture,
       })> loadProImagingSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final rawAf = prefs.getString(AppConstants.prefAntiFlickerMode) ?? '50hz';
@@ -374,7 +375,14 @@ class CinemaCameraRepository {
       liveMetalPreview:
           prefs.getBool(AppConstants.prefLiveMetalPreview) ?? true,
       antiFlickerMode: antiFlickerMode,
+      autoPreviewAfterCapture:
+          prefs.getBool(AppConstants.prefAutoPreviewAfterCapture) ?? true,
     );
+  }
+
+  Future<void> saveAutoPreviewAfterCapture(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefAutoPreviewAfterCapture, enabled);
   }
 
   Future<void> saveAntiFlickerMode(String mode) async {
@@ -1193,19 +1201,7 @@ class CinemaCameraRepository {
           final candidate =
               File('${mediaDir.path}${Platform.pathSeparator}$baseName');
           if (await candidate.exists()) {
-            alive.add(
-              CapturedMedia(
-                id: media.id,
-                type: media.type,
-                path: candidate.path,
-                createdAt: media.createdAt,
-                toneId: media.toneId,
-                toneName: media.toneName,
-                intensity: media.intensity,
-                isAnamorphic: media.isAnamorphic,
-                source: media.source,
-              ),
-            );
+            alive.add(media.copyWith(path: candidate.path));
             healedAny = true;
           }
         }
@@ -1248,6 +1244,66 @@ class CinemaCameraRepository {
 
   Future<void> deleteCapturedMedia(CapturedMedia media) async {
     await deleteCapturedMediaBatch(<CapturedMedia>[media]);
+  }
+
+  /// Toggles favorite status (`★`) for a media entry by [id] or [path].
+  Future<bool> toggleCapturedMediaFavorite({
+    String? id,
+    String? path,
+  }) async {
+    final entries = await loadCapturedMedia();
+    final targetName = path?.split(RegExp(r'[/\\]')).last;
+    var nextFav = false;
+    var changed = false;
+    final updated = entries.map((entry) {
+      final matchesId = id != null && id.isNotEmpty && entry.id == id;
+      final matchesPath = path != null &&
+          path.isNotEmpty &&
+          (entry.path == path ||
+              entry.path.split(RegExp(r'[/\\]')).last == targetName);
+      if (matchesId || matchesPath) {
+        nextFav = !entry.isFavorite;
+        changed = true;
+        return entry.copyWith(isFavorite: nextFav);
+      }
+      return entry;
+    }).toList();
+    if (changed) {
+      await _writeLibrary(updated);
+    }
+    return nextFav;
+  }
+
+  /// Deletes a single captured photo or video by [id] or [path] from both the
+  /// gallery index and on-disk storage.
+  Future<void> deleteCapturedMediaByPath({
+    String? id,
+    String? path,
+  }) async {
+    final entries = await loadCapturedMedia();
+    final targetName = path?.split(RegExp(r'[/\\]')).last;
+    final matched = entries.where((entry) {
+      final matchesId = id != null && id.isNotEmpty && entry.id == id;
+      final matchesPath = path != null &&
+          path.isNotEmpty &&
+          (entry.path == path ||
+              entry.path.split(RegExp(r'[/\\]')).last == targetName);
+      return matchesId || matchesPath;
+    }).toList();
+
+    if (matched.isNotEmpty) {
+      await deleteCapturedMediaBatch(matched);
+      return;
+    }
+
+    if (path != null && path.isNotEmpty) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        // Best effort cleanup.
+      }
+    }
   }
 
   /// Removes multiple gallery items in one atomic preference write + file cleanup.

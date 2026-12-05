@@ -21,7 +21,9 @@ import '../../domain/entities/cinema_tone.dart';
 import '../../domain/entities/film_look.dart';
 import '../providers/cinema_camera_provider.dart';
 
-enum _GalleryFilter { all, photo, video, imported }
+enum _GalleryFilter { all, favorite, photo, video, imported }
+
+enum _GallerySort { newest, oldest, largest }
 
 /// Editorial Pro Gallery with Filter Pills and Multi-Select Batch Delete / Save.
 class CapturedGalleryScreen extends ConsumerStatefulWidget {
@@ -40,8 +42,12 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
   String? _batchProgressText;
 
   _GalleryFilter _filter = _GalleryFilter.all;
+  _GallerySort _sort = _GallerySort.newest;
   bool _selectionMode = false;
   final Set<String> _selectedIds = <String>{};
+  final Map<String, int> _fileSizesById = <String, int>{};
+  Set<String> _editedFileKeys = const <String>{};
+  int _totalStorageBytes = 0;
 
   // Apple Photos-style slide-to-multi-select gesture state
   final ScrollController _gridScrollController = ScrollController();
@@ -196,11 +202,16 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
 
   Future<void> _loadMedia() async {
     setState(() => _loading = true);
-    final items =
-        await ref.read(cinemaCameraProvider.notifier).loadCapturedMedia();
+    final results = await Future.wait<Object>(<Future<Object>>[
+      ref.read(cinemaCameraProvider.notifier).loadCapturedMedia(),
+      EditClipboardStore.loadEditedFileKeys(),
+    ]);
+    final items = results[0] as List<CapturedMedia>;
+    final editedKeys = results[1] as Set<String>;
     if (!mounted) return;
     setState(() {
       _items = items;
+      _editedFileKeys = editedKeys;
       _loading = false;
       final existingIds = items.map((e) => e.id).toSet();
       _selectedIds.removeWhere((id) => !existingIds.contains(id));
@@ -208,15 +219,68 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
         _selectionMode = false;
       }
     });
+    unawaited(_computeFileSizes(items));
+  }
+
+  Future<void> _computeFileSizes(List<CapturedMedia> items) async {
+    final sizes = <String, int>{};
+    var total = 0;
+    for (final m in items) {
+      try {
+        final len = await File(m.path).length();
+        sizes[m.id] = len;
+        total += len;
+      } catch (_) {
+        sizes[m.id] = 0;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _fileSizesById
+        ..clear()
+        ..addAll(sizes);
+      _totalStorageBytes = total;
+    });
+  }
+
+  String _fmtBytes(int bytes) {
+    if (bytes <= 0) return '';
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      final mb = bytes / (1024 * 1024);
+      return mb >= 100
+          ? '${mb.round()} MB'
+          : '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} MB';
+    }
+    return '${(bytes / 1024).round()} KB';
   }
 
   List<CapturedMedia> get _filteredItems {
-    return switch (_filter) {
-      _GalleryFilter.all => _items,
+    final filtered = switch (_filter) {
+      _GalleryFilter.all => List<CapturedMedia>.from(_items),
+      _GalleryFilter.favorite =>
+        _items.where((m) => m.isFavorite).toList(),
       _GalleryFilter.photo => _items.where((m) => !m.isVideo).toList(),
       _GalleryFilter.video => _items.where((m) => m.isVideo).toList(),
       _GalleryFilter.imported => _items.where((m) => m.isImported).toList(),
     };
+    switch (_sort) {
+      case _GallerySort.newest:
+        filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        break;
+      case _GallerySort.oldest:
+        filtered.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        break;
+      case _GallerySort.largest:
+        filtered.sort(
+          (a, b) => (_fileSizesById[b.id] ?? 0)
+              .compareTo(_fileSizesById[a.id] ?? 0),
+        );
+        break;
+    }
+    return filtered;
   }
 
   List<CapturedMedia> get _selectedItems =>
@@ -282,26 +346,17 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       _toggleItemSelection(media);
       return;
     }
+    final visible = _filteredItems;
+    final idx = visible.indexWhere((m) => m.id == media.id);
     final tone = _resolveTone(media);
-    final result = media.isVideo
-        ? await context.push<bool>(
-            '/preview',
-            extra: CapturedPreviewArgs.video(
-              videoFilePath: media.path,
-              tone: tone,
-              intensity: media.intensity,
-              isAnamorphic: media.isAnamorphic,
-            ),
-          )
-        : await context.push<bool>(
-            '/preview',
-            extra: CapturedPreviewArgs.photoFile(
-              imageFilePath: media.path,
-              tone: tone,
-              intensity: media.intensity,
-              isAnamorphic: media.isAnamorphic,
-            ),
-          );
+    final result = await context.push<bool>(
+      '/preview',
+      extra: CapturedPreviewArgs.gallery(
+        items: visible,
+        index: idx >= 0 ? idx : 0,
+        tone: tone,
+      ),
+    );
     if (result == true && mounted) await _loadMedia();
   }
 
@@ -758,10 +813,27 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       backgroundColor: AppTheme.backgroundBlack,
       appBar: AppBar(
         backgroundColor: AppTheme.backgroundBlack,
-        title: Text(
-          _selectionMode && _selectedItems.isNotEmpty
-              ? s.selectedCount(_selectedItems.length).toUpperCase()
-              : s.gallery,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _selectionMode && _selectedItems.isNotEmpty
+                  ? s.selectedCount(_selectedItems.length).toUpperCase()
+                  : s.gallery,
+            ),
+            if (!_selectionMode && _items.isNotEmpty)
+              Text(
+                _totalStorageBytes > 0
+                    ? '${_items.length} item · ${_fmtBytes(_totalStorageBytes)}'
+                    : '${_items.length} item',
+                style: AppTheme.monoStyle(
+                  color: AppTheme.textSecondary,
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
         ),
         actions: [
           if (_items.isNotEmpty)
@@ -936,12 +1008,25 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
   }
 
   Widget _buildFilterBar(AppStrings s) {
+    final favCount = _items.where((m) => m.isFavorite).length;
     final filters = [
       (_GalleryFilter.all, s.allMedia),
+      (
+        _GalleryFilter.favorite,
+        favCount > 0
+            ? '★ ${s.isId ? 'Favorit' : 'Fav'} ($favCount)'
+            : '★ ${s.isId ? 'Favorit' : 'Fav'}'
+      ),
       (_GalleryFilter.photo, s.photo),
       (_GalleryFilter.video, s.video),
       (_GalleryFilter.imported, s.importedMedia),
     ];
+
+    final sortLabel = switch (_sort) {
+      _GallerySort.newest => s.isId ? 'Terbaru' : 'Newest',
+      _GallerySort.oldest => s.isId ? 'Terlama' : 'Oldest',
+      _GallerySort.largest => s.isId ? 'Terbesar' : 'Largest',
+    };
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
@@ -950,53 +1035,115 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
       ),
       child: Row(
         children: [
-          for (final (filter, label) in filters) ...[
-            GestureDetector(
-              onTap: () {
-                if (_batchBusy) return;
-                _onSlideSelectEnd();
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _filter = filter;
-                  if (_selectionMode && _selectedIds.isNotEmpty) {
-                    final visibleIds = _filteredItems.map((m) => m.id).toSet();
-                    _selectedIds.retainAll(visibleIds);
-                  }
-                });
-              },
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: _filter == filter
-                      ? AppTheme.cinemaAmber.withValues(alpha: 0.16)
-                      : AppTheme.cardDark,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: _filter == filter
-                        ? AppTheme.cinemaAmber
-                        : AppTheme.hairline,
-                    width: 0.9,
-                  ),
-                ),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    color: _filter == filter
-                        ? AppTheme.cinemaAmber
-                        : AppTheme.textSecondary,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 0.6,
-                  ),
-                ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final (filter, label) in filters) ...[
+                    GestureDetector(
+                      onTap: () {
+                        if (_batchBusy) return;
+                        _onSlideSelectEnd();
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _filter = filter;
+                          if (_selectionMode && _selectedIds.isNotEmpty) {
+                            final visibleIds =
+                                _filteredItems.map((m) => m.id).toSet();
+                            _selectedIds.retainAll(visibleIds);
+                          }
+                        });
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _filter == filter
+                              ? AppTheme.cinemaAmber.withValues(alpha: 0.16)
+                              : AppTheme.cardDark,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: _filter == filter
+                                ? AppTheme.cinemaAmber
+                                : AppTheme.hairline,
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            color: _filter == filter
+                                ? AppTheme.cinemaAmber
+                                : AppTheme.textSecondary,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(width: 6),
-          ],
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () {
+              if (_batchBusy) return;
+              HapticFeedback.selectionClick();
+              setState(() {
+                _sort = switch (_sort) {
+                  _GallerySort.newest => _GallerySort.largest,
+                  _GallerySort.largest => _GallerySort.oldest,
+                  _GallerySort.oldest => _GallerySort.newest,
+                };
+              });
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: _sort != _GallerySort.newest
+                    ? AppTheme.cinemaAmber.withValues(alpha: 0.14)
+                    : AppTheme.cardDark,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: _sort != _GallerySort.newest
+                      ? AppTheme.cinemaAmber
+                      : AppTheme.hairline,
+                  width: 0.9,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.sort_rounded,
+                    size: 12,
+                    color: _sort != _GallerySort.newest
+                        ? AppTheme.cinemaAmber
+                        : AppTheme.textSecondary,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    sortLabel,
+                    style: TextStyle(
+                      color: _sort != _GallerySort.newest
+                          ? AppTheme.cinemaAmber
+                          : AppTheme.textSecondary,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1215,6 +1362,10 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
 
   Widget _buildTile(CapturedMedia media, AppStrings s) {
     final isSelected = _selectedIds.contains(media.id);
+    final isEdited =
+        _editedFileKeys.contains(EditClipboardStore.fileKey(media.path));
+    final sizeBytes = _fileSizesById[media.id] ?? 0;
+    final sizeLabel = sizeBytes > 0 ? _fmtBytes(sizeBytes) : '';
 
     return RepaintBoundary(
       child: GestureDetector(
@@ -1304,16 +1455,66 @@ class _CapturedGalleryScreenState extends ConsumerState<CapturedGalleryScreen> {
                         ),
                       ),
                     ),
-                    if (media.isVideo)
-                      const Icon(
-                        Icons.videocam_rounded,
-                        color: AppTheme.cinemaAmber,
-                        size: 11,
+                    if (sizeLabel.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        sizeLabel,
+                        style: AppTheme.monoStyle(
+                          color: Colors.white70,
+                          fontSize: 7.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
+                    ],
                   ],
                 ),
               ),
             ),
+
+            // Top-left Favorite star & EDITED indicator (non-video photos, or below duration on video)
+            if (media.isFavorite || isEdited)
+              Positioned(
+                top: media.isVideo ? 23 : 5,
+                left: 5,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (media.isFavorite)
+                      Container(
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Icon(
+                          Icons.star_rounded,
+                          color: AppTheme.cinemaAmber,
+                          size: 10,
+                        ),
+                      ),
+                    if (media.isFavorite && isEdited) const SizedBox(width: 3),
+                    if (isEdited)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.cinemaAmber.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(3.5),
+                        ),
+                        child: Text(
+                          'EDITED',
+                          style: AppTheme.monoStyle(
+                            color: Colors.black,
+                            fontSize: 6.8,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
 
             // Top-right Selection Checkbox OR Media Type Badge
             if (_selectionMode)

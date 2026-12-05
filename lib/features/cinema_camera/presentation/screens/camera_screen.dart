@@ -2257,25 +2257,152 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       final state = ref.read(cinemaCameraProvider).valueOrNull;
       if (state == null) return;
 
-      await context.push(
-        '/preview',
-        extra: CapturedPreviewArgs.photo(
-          imageBytes: result.bytes,
-          imageFilePath: result.filePath,
-          tone: state.selectedTone,
-          intensity: state.intensity,
-          isAnamorphic: state.isAnamorphicRatio,
-        ),
-      );
-      if (mounted) {
+      if (state.autoPreviewAfterCapture) {
+        await context.push<bool>(
+          '/preview',
+          extra: CapturedPreviewArgs.photo(
+            imageBytes: result.bytes,
+            imageFilePath: result.filePath,
+            tone: state.selectedTone,
+            intensity: state.intensity,
+            isAnamorphic: state.isAnamorphicRatio,
+            isPostCapture: true,
+          ),
+        );
+        if (mounted) {
+          _armHardwareShutterCooldown();
+          _notifier.resumeCameraSession();
+          _showPendingDeleteUndoIfNeeded();
+        }
+      } else {
         _armHardwareShutterCooldown();
-        _notifier.resumeCameraSession();
+        _showQuickCaptureBanner(
+          isVideo: false,
+          filePath: result.filePath,
+          previewArgs: CapturedPreviewArgs.photo(
+            imageBytes: result.bytes,
+            imageFilePath: result.filePath,
+            tone: state.selectedTone,
+            intensity: state.intensity,
+            isAnamorphic: state.isAnamorphicRatio,
+            isPostCapture: true,
+          ),
+        );
       }
     } catch (error) {
       _toast(_describe(error), isError: true);
     } finally {
       if (mounted) setState(() => _isCapturingPhoto = false);
     }
+  }
+
+  void _showPendingDeleteUndoIfNeeded() {
+    final deletedPath = _notifier.consumeLastPendingDeletePath();
+    if (deletedPath == null || !mounted) return;
+    final s = AppStrings.of(context);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            s.isId ? 'Media dihapus dari Galeri.' : 'Removed from Gallery.',
+            style: const TextStyle(fontSize: 12),
+          ),
+          backgroundColor: AppTheme.cardDark,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 3400),
+          action: SnackBarAction(
+            label: s.isId ? 'URUNGKAN' : 'UNDO',
+            textColor: AppTheme.cinemaAmber,
+            onPressed: () {
+              _notifier.cancelDeferredDelete(deletedPath);
+              if (mounted) {
+                _toast(s.isId ? 'Media dipulihkan.' : 'Media restored.');
+              }
+            },
+          ),
+        ),
+      );
+  }
+
+  void _showQuickCaptureBanner({
+    required bool isVideo,
+    required String? filePath,
+    required CapturedPreviewArgs previewArgs,
+  }) {
+    if (!mounted) return;
+    final s = AppStrings.of(context);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                isVideo ? Icons.videocam_rounded : Icons.photo_camera_rounded,
+                color: AppTheme.cinemaAmber,
+                size: 16,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isVideo
+                      ? (s.isId ? 'Video tersimpan.' : 'Video saved.')
+                      : (s.isId ? 'Foto tersimpan.' : 'Photo saved.'),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              if (filePath != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.redAccent,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                    _notifier.scheduleDeferredDelete(path: filePath);
+                    _showPendingDeleteUndoIfNeeded();
+                  },
+                  child: Text(
+                    s.delete.toUpperCase(),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.cinemaAmber,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () async {
+                  ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                  await context.push<bool>('/preview', extra: previewArgs);
+                  if (mounted) {
+                    _notifier.resumeCameraSession();
+                    _showPendingDeleteUndoIfNeeded();
+                  }
+                },
+                child: Text(
+                  s.isId ? 'LIHAT' : 'VIEW',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: AppTheme.cardDark,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 3),
+        ),
+      );
   }
 
   Future<void> _handleVideoToggle(bool haptics) async {
@@ -2312,18 +2439,28 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     }
 
     if (completedPath != null && mounted) {
-      await context.push(
-        '/preview',
-        extra: CapturedPreviewArgs.video(
-          videoFilePath: completedPath,
-          tone: state.selectedTone,
-          intensity: state.intensity,
-          isAnamorphic: state.isAnamorphicRatio,
-        ),
+      final latestState = ref.read(cinemaCameraProvider).valueOrNull ?? state;
+      final args = CapturedPreviewArgs.video(
+        videoFilePath: completedPath,
+        tone: latestState.selectedTone,
+        intensity: latestState.intensity,
+        isAnamorphic: latestState.isAnamorphicRatio,
+        isPostCapture: true,
       );
-      if (mounted) {
+      if (latestState.autoPreviewAfterCapture) {
+        await context.push<bool>('/preview', extra: args);
+        if (mounted) {
+          _armHardwareShutterCooldown(1800);
+          _notifier.resumeCameraSession();
+          _showPendingDeleteUndoIfNeeded();
+        }
+      } else {
         _armHardwareShutterCooldown(1800);
-        _notifier.resumeCameraSession();
+        _showQuickCaptureBanner(
+          isVideo: true,
+          filePath: completedPath,
+          previewArgs: args,
+        );
       }
     }
   }

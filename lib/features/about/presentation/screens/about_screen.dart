@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.11.3 PRO';
+  static const String appVersion = '3.12.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,25 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.11.3 PRO',
+        version: 'v3.12.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Hapus Cepat + Urungkan (Undo 3.5 Detik) di Preview Pasca-Take & Gallery: tidak perlu masuk Gallery lagi untuk buang take gagal — cukup 1 tap Hapus langsung di layar preview, lengkap dengan tombol Urungkan (Undo) selama 3.5 detik tanpa menyalin file besar ke RAM',
+                'Swipe Kiri/Kanan Gallery + Filmstrip Thumbnail + Double-Tap Zoom & Swipe-Down Dismiss: saat buka foto/video dari Gallery langsung bisa geser antar item (`3 / 24`), lompat cepat lewat filmstrip di bawah, double-tap zoom 2.6× ke titik sentuh, tahan layar untuk bandingkan Before/After (Asli), dan tarik ke bawah untuk menutup',
+                'Pro Video Preview Controls: Video Scrubber dengan durasi live (`00:04 / 00:12`), tombol Speed (`0.5× / 1× / 2×`), Frame Step (`-1f / +1f`) untuk akurasi 4K Frame Grab, plus tombol Share & Simpan ke Apple Photos langsung dari Preview',
+                'Gallery Pro Culling & Storage Manager: tombol Favorit (`★`) + filter `Favorit`, sortir cepat (`Terbaru / Terlama / Terbesar`), badge ukuran file (`28 MB`) & `EDITED` di setiap tile, info total storage di header, toggle `Review Setelah Ambil` di Pengaturan Kamera, serta Video Trim dengan timestamp live (`00:01.2 — 00:08.5`) di Editor',
+              ]
+            : const [
+                'Instant Delete + 3.5s Undo Toast on Post-Capture & Gallery Preview: delete bad takes in one tap right on the preview screen without opening Gallery first, with a safe 3.5-second deferred-delete Undo action (zero RAM copy even for ProRes)',
+                'Swipeable Gallery Viewer + Filmstrip + Double-Tap Zoom & Swipe-Down Dismiss: swipe seamlessly across photos & videos (`3 / 24`), scrub via the Apple Photos-style bottom filmstrip, double-tap to zoom 2.6×, long-press to compare Original Before/After, and swipe down to dismiss',
+                'Pro Video Preview Controls: live timeline scrubber (`00:04 / 00:12`), playback speed (`0.5× / 1× / 2×`), ±1-frame stepping (`-1f / +1f`) for pinpoint 4K Frame Grabs, plus quick Share & Save to Apple Photos right from Preview',
+                'Gallery Culling & Storage Manager: Favorite (`★`) toggle + filter, quick Sort (`Newest / Largest / Oldest`), per-tile file size & `EDITED` badges, header total storage readout, `Review After Capture` toggle in Camera Options, and live-timestamp Video Trim (`00:01.2 — 00:08.5`) in Editor',
+              ],
+      ),
+      (
+        version: 'v3.11.3 PRO',
+        tag: 'SKIN+709',
         items: isId
             ? const [
                 'Backlit-Safe Skin Recovery & Orange & Teal Indoor Balance: memperlebar deteksi kulit di area bayangan/backlight dan mengganti kurva pemulihan kulit menjadi portrait curve lembut dengan shadow-skin lift halus sehingga wajah di ruangan berpendar lampu atas (backlight) tetap cerah, hangat, dan natural tanpa berubah gelap/kusam',
