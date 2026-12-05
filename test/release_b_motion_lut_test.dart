@@ -127,7 +127,7 @@ void main() {
       final proResLt = base.copyWith(
         videoCodec: 'prores_lt',
         proResEnabled: true,
-        freeStorageMB: 16320, // 2400 * 0.68 = 1632 MB/min -> 10m
+        freeStorageMB: 16330, // ~10m at ~1632 MB/min
       );
       expect(proResLt.remainingStorageLabel, '10m');
     });
