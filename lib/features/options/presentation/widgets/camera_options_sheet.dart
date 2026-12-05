@@ -382,6 +382,124 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           onChanged: notifier.previewManualFocus,
           onChangeEnd: notifier.commitManualFocus,
         ),
+        const SizedBox(height: 8),
+        // A -> B Rack Focus Pull Markers Bar (Blackmagic-style)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: AppTheme.cardDark,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: (state.focusMarkerA != null && state.focusMarkerB != null)
+                  ? AppTheme.cinemaAmber.withValues(alpha: 0.5)
+                  : AppTheme.hairline,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'A → B FOCUS PULL',
+                    style: AppTheme.monoStyle(
+                      color: AppTheme.textSecondary,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  const Spacer(),
+                  for (final sec in const [0.8, 1.5, 2.5])
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: GestureDetector(
+                        onTap: available
+                            ? () {
+                                if (haptics) HapticFeedback.selectionClick();
+                                notifier.setFocusPullDuration(sec);
+                              }
+                            : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: (state.focusPullDuration - sec).abs() < 0.1
+                                ? AppTheme.cinemaAmber
+                                : AppTheme.backgroundBlack,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${sec}s',
+                            style: AppTheme.monoStyle(
+                              color:
+                                  (state.focusPullDuration - sec).abs() < 0.1
+                                      ? Colors.black
+                                      : AppTheme.textSecondary,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 7),
+              Row(
+                children: [
+                  Expanded(
+                    child: _PillChoice(
+                      label: state.focusMarkerA == null
+                          ? 'SET A'
+                          : 'A ${(state.focusMarkerA! * 100).round()}%',
+                      selected: state.focusMarkerA != null && !state.focusAtB,
+                      enabled: available,
+                      compact: true,
+                      onTap: () {
+                        if (haptics) HapticFeedback.selectionClick();
+                        notifier.captureFocusMarker(false);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: _PillChoice(
+                      label: state.focusMarkerB == null
+                          ? 'SET B'
+                          : 'B ${(state.focusMarkerB! * 100).round()}%',
+                      selected: state.focusMarkerB != null && state.focusAtB,
+                      enabled: available,
+                      compact: true,
+                      onTap: () {
+                        if (haptics) HapticFeedback.selectionClick();
+                        notifier.captureFocusMarker(true);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: _PillChoice(
+                      label: 'PULL A↔B',
+                      selected: state.focusMarkerA != null &&
+                          state.focusMarkerB != null,
+                      enabled: available &&
+                          state.focusMarkerA != null &&
+                          state.focusMarkerB != null,
+                      compact: true,
+                      onTap: () {
+                        if (haptics) HapticFeedback.mediumImpact();
+                        notifier.triggerFocusPullAB();
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 10),
         // Anti-Flicker Shutter-Priority Selector (50Hz ID/EU/Asia | 60Hz US/JP | OFF)
         Container(
@@ -535,6 +653,15 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
                 active: state.appleLogEnabled,
                 onTap: () => notifier.setAppleLog(!state.appleLogEnabled),
               ),
+            _SwitchCardData(
+              title: 'CINE LOG',
+              subtitle: s.isId
+                  ? 'Flat 10-bit Log universal + Monitor LUT'
+                  : 'Flat 10-bit Log curve + Monitor LUT',
+              active: state.cineLogEnabled,
+              enabled: !state.isRecordingVideo,
+              onTap: () => notifier.setCineLogEnabled(!state.cineLogEnabled),
+            ),
             if (caps.supportsProRes)
               _SwitchCardData(
                 title: s.proRes422,
@@ -629,6 +756,39 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
           ),
         ),
         const SizedBox(height: 12),
+        _SectionLabel(
+          s.isId ? 'PRESISI LUT & ANTI-BANDING' : 'LUT PRECISION & DITHER',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _PillChoice(
+                label: '33³ FAST',
+                selected: !state.lutPrecisionMaster,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setLutPrecisionMaster(false);
+                },
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              flex: 2,
+              child: _PillChoice(
+                label: '65³ + 1D SHAPER (PRO)',
+                selected: state.lutPrecisionMaster,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setLutPrecisionMaster(true);
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         _ToggleGrid(
           haptics: haptics,
           cards: [
@@ -639,6 +799,15 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               onTap: () => update(
                 look.copyWith(useStockEffects: !look.useStockEffects),
               ),
+            ),
+            _SwitchCardData(
+              title: s.isId ? '8-Bit Blue Dither' : '8-Bit Anti-Banding',
+              subtitle: s.isId
+                  ? 'Haluskan gradasi langit di HEVC 8-bit'
+                  : 'Zero sky banding on 8-bit exports',
+              active: state.lutDitherEnabled,
+              onTap: () =>
+                  notifier.setLutDitherEnabled(!state.lutDitherEnabled),
             ),
             if (state.proCapabilities.supportsProRes)
               _SwitchCardData(
@@ -855,6 +1024,56 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             );
           }).toList(),
         ),
+        const SizedBox(height: 14),
+        _SectionLabel(
+          s.isId ? 'ZOOM RAMP SERVO HALUS' : 'MOTORIZED ZOOM RAMP SPEED',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (final (speed, label) in const [
+              (0.0, 'INSTANT'),
+              (0.8, 'SLOW'),
+              (2.0, 'MED'),
+              (4.5, 'FAST'),
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                  child: _PillChoice(
+                    label: label,
+                    selected: (state.zoomRampSpeed - speed).abs() < 0.25,
+                    compact: true,
+                    onTap: () {
+                      if (haptics) HapticFeedback.selectionClick();
+                      notifier.setZoomRampSpeed(speed);
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (final z in [1.0, 1.5, 2.0, 3.0])
+              if (z >= state.minZoom - 0.05 && z <= state.maxZoom + 0.05)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                    child: _PillChoice(
+                      label: 'RAMP ${z == 1.5 ? '1.5×' : '${z.round()}×'}',
+                      selected: (state.zoomLevel - z).abs() < 0.08,
+                      compact: true,
+                      onTap: () {
+                        if (haptics) HapticFeedback.selectionClick();
+                        notifier.rampZoomTo(z);
+                      },
+                    ),
+                  ),
+                ),
+          ],
+        ),
       ],
     );
   }
@@ -969,13 +1188,14 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             final selected = state.frameRate == fps;
             final disabledForOpenGate =
                 state.resolution.isOpenGate && fps == CaptureFrameRate.fps60;
+            final disabledForSlowMo = state.offSpeedFps >= 60;
             return Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
                 child: _PillChoice(
                   label: '${fps.label} FPS',
                   selected: selected,
-                  enabled: !isBusy && !disabledForOpenGate,
+                  enabled: !isBusy && !disabledForOpenGate && !disabledForSlowMo,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     notifier.setFrameRate(fps);
@@ -985,6 +1205,90 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             );
           }).toList(),
         ),
+        const SizedBox(height: 12),
+        _SectionLabel(
+          s.isId ? 'OFF-SPEED CINEMA SLOW-MO' : 'OFF-SPEED CINEMA SLOW-MO',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            for (final (fpsVal, label, enabledOpt) in [
+              (0, '1× NORMAL', true),
+              (60, '2.5× (60→24)', true),
+              (120, '5× (120→24)', state.proCapabilities.supportsSlowMo120 || state.offSpeedFps >= 120),
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                  child: _PillChoice(
+                    label: label,
+                    selected: state.offSpeedFps == fpsVal,
+                    enabled: !isBusy && enabledOpt,
+                    compact: true,
+                    onTap: () {
+                      if (haptics) HapticFeedback.selectionClick();
+                      notifier.setOffSpeedFps(fpsVal);
+                    },
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _SectionLabel(
+          s.isId ? 'CODEC VIDEO & BITRATE' : 'VIDEO CODEC & BITRATE',
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (key, label, canUse) in [
+              ('hevc8', '8B HEVC', true),
+              ('hevc10', '10B MAIN10', state.proCapabilities.supportsHevc10),
+              ('prores_lt', 'PRORES LT', state.proCapabilities.supportsProRes),
+              ('prores_422', 'PRORES 422', state.proCapabilities.supportsProRes),
+              ('prores_hq', 'PRORES HQ', state.proCapabilities.supportsProRes),
+            ])
+              _PillChoice(
+                label: label,
+                selected: state.videoCodec == key,
+                enabled: !isBusy && canUse,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setVideoCodec(key);
+                },
+              ),
+          ],
+        ),
+        if (!state.isProResVideoCodec) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (final (key, label) in const [
+                ('standard', 'STD BITRATE'),
+                ('high', 'HIGH 100M'),
+                ('max', 'MAX 150M+'),
+              ])
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                    child: _PillChoice(
+                      label: label,
+                      selected: state.bitrateTier == key,
+                      enabled: !isBusy,
+                      compact: true,
+                      onTap: () {
+                        if (haptics) HapticFeedback.selectionClick();
+                        notifier.setBitrateTier(key);
+                      },
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 12),
         _SectionLabel(
           s.isId ? 'STABILISASI VIDEO & OPTIK' : 'VIDEO STABILIZATION & OPTICS',
@@ -1030,6 +1334,15 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               onTap: () => notifier.setGeometricDistortionEnabled(
                 !state.geometricDistortionEnabled,
               ),
+            ),
+            _SwitchCardData(
+              title: 'Gyroflow .GCSV',
+              subtitle: s.isId
+                  ? 'Simpan data 200Hz gyro pendamping .mov'
+                  : 'Save 200Hz IMU sidecar next to .mov',
+              active: state.gyroflowEnabled,
+              enabled: !isBusy,
+              onTap: () => notifier.setGyroflowEnabled(!state.gyroflowEnabled),
             ),
           ],
         ),
@@ -1147,6 +1460,51 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             }).toList(),
           ),
         ],
+        const SizedBox(height: 12),
+        _SectionLabel('AUDIO PRO (48KHZ)'),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _PillChoice(
+                label: 'AAC 48K',
+                selected: state.audioFormat != 'lpcm24',
+                enabled: !isBusy,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setAudioProOptions(format: 'aac');
+                },
+              ),
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: _PillChoice(
+                label: 'LPCM 24-BIT',
+                selected: state.audioFormat == 'lpcm24',
+                enabled: !isBusy,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setAudioProOptions(format: 'lpcm24');
+                },
+              ),
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: _PillChoice(
+                label: state.audioStereo ? 'STEREO' : 'MONO',
+                selected: state.audioStereo,
+                enabled: !isBusy,
+                compact: true,
+                onTap: () {
+                  if (haptics) HapticFeedback.selectionClick();
+                  notifier.setAudioProOptions(stereo: !state.audioStereo);
+                },
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 14),
         _SectionLabel(s.dopMonitors),
         const SizedBox(height: 8),

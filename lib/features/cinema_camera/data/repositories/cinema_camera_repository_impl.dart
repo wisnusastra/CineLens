@@ -359,6 +359,16 @@ class CinemaCameraRepository {
         String stabilizationMode,
         bool geometricDistortion,
         bool openGateDualGuide,
+        String videoCodec,
+        String bitrateTier,
+        bool cineLog,
+        bool lutPrecisionMaster,
+        bool lutDither,
+        String audioFormat,
+        bool audioStereo,
+        bool gyroflowEnabled,
+        double zoomRampSpeed,
+        double focusPullDuration,
       })> loadProImagingSettings() async {
     final prefs = await SharedPreferences.getInstance();
     final rawAf = prefs.getString(AppConstants.prefAntiFlickerMode) ?? '50hz';
@@ -378,6 +388,21 @@ class CinemaCameraRepository {
         (rawStab == 'off' || rawStab == 'cinematic' || rawStab == 'extended')
             ? rawStab
             : 'standard';
+    final rawCodec = prefs.getString(AppConstants.prefVideoCodec) ?? 'hevc8';
+    final videoCodec = const {
+      'hevc8',
+      'hevc10',
+      'prores_lt',
+      'prores_422',
+      'prores_hq',
+    }.contains(rawCodec)
+        ? rawCodec
+        : 'hevc8';
+    final rawTier = prefs.getString(AppConstants.prefBitrateTier) ?? 'standard';
+    final bitrateTier =
+        (rawTier == 'high' || rawTier == 'max') ? rawTier : 'standard';
+    final rawAudioFmt = prefs.getString(AppConstants.prefAudioFormat) ?? 'aac';
+    final audioFormat = (rawAudioFmt == 'lpcm24') ? 'lpcm24' : 'aac';
     return (
       processZero: prefs.getBool(AppConstants.prefProcessZeroRaw) ?? false,
       saveDngRaw: prefs.getBool(AppConstants.prefSaveDngRaw) ?? false,
@@ -414,6 +439,22 @@ class CinemaCameraRepository {
           prefs.getBool(AppConstants.prefGeometricDistortion) ?? true,
       openGateDualGuide:
           prefs.getBool(AppConstants.prefOpenGateDualGuide) ?? true,
+      videoCodec: videoCodec,
+      bitrateTier: bitrateTier,
+      cineLog: prefs.getBool(AppConstants.prefCineLogEnabled) ?? false,
+      lutPrecisionMaster:
+          prefs.getBool(AppConstants.prefLutPrecisionMaster) ?? true,
+      lutDither: prefs.getBool(AppConstants.prefLutDitherEnabled) ?? true,
+      audioFormat: audioFormat,
+      audioStereo: prefs.getBool(AppConstants.prefAudioStereo) ?? false,
+      gyroflowEnabled:
+          prefs.getBool(AppConstants.prefGyroflowEnabled) ?? false,
+      zoomRampSpeed:
+          (prefs.getDouble(AppConstants.prefZoomRampSpeed) ?? 2.0)
+              .clamp(0.0, 6.0),
+      focusPullDuration:
+          (prefs.getDouble(AppConstants.prefFocusPullDuration) ?? 1.5)
+              .clamp(0.5, 4.0),
     );
   }
 
@@ -458,6 +499,56 @@ class CinemaCameraRepository {
   Future<void> saveOpenGateDualGuide(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppConstants.prefOpenGateDualGuide, enabled);
+  }
+
+  Future<void> saveVideoCodec(String codec) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefVideoCodec, codec);
+  }
+
+  Future<void> saveBitrateTier(String tier) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppConstants.prefBitrateTier, tier);
+  }
+
+  Future<void> saveCineLogEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefCineLogEnabled, enabled);
+  }
+
+  Future<void> saveLutPrecisionMaster(bool master) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefLutPrecisionMaster, master);
+  }
+
+  Future<void> saveLutDitherEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefLutDitherEnabled, enabled);
+  }
+
+  Future<void> saveAudioProOptions({String? format, bool? stereo}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (format != null) {
+      await prefs.setString(AppConstants.prefAudioFormat, format);
+    }
+    if (stereo != null) {
+      await prefs.setBool(AppConstants.prefAudioStereo, stereo);
+    }
+  }
+
+  Future<void> saveGyroflowEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.prefGyroflowEnabled, enabled);
+  }
+
+  Future<void> saveZoomRampSpeed(double speed) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(AppConstants.prefZoomRampSpeed, speed);
+  }
+
+  Future<void> saveFocusPullDuration(double duration) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(AppConstants.prefFocusPullDuration, duration);
   }
 
   Future<void> saveAntiFlickerMode(String mode) async {
@@ -1155,6 +1246,13 @@ class CinemaCameraRepository {
     return media;
   }
 
+  /// Returns the companion Gyroflow `.gcsv` sidecar path for a video file.
+  static String gcsvSidecarPath(String mediaPath) {
+    final dot = mediaPath.lastIndexOf('.');
+    if (dot <= 0) return '$mediaPath.gcsv';
+    return '${mediaPath.substring(0, dot)}.gcsv';
+  }
+
   Future<CapturedMedia> storeVideo({
     required String sourcePath,
     required String toneId,
@@ -1194,6 +1292,23 @@ class CinemaCameraRepository {
           }
         } else {
           await source.copy(target.path);
+        }
+        // Carry over Gyroflow .gcsv IMU sidecar if recorded alongside the video.
+        final srcGyro = File(gcsvSidecarPath(sourcePath));
+        if (await srcGyro.exists()) {
+          final dstGyroPath = gcsvSidecarPath(target.path);
+          if (isTempRec) {
+            try {
+              await srcGyro.rename(dstGyroPath);
+            } catch (_) {
+              await srcGyro.copy(dstGyroPath);
+              try {
+                await srcGyro.delete();
+              } catch (_) {}
+            }
+          } else {
+            await srcGyro.copy(dstGyroPath);
+          }
         }
       }
 
@@ -1375,6 +1490,8 @@ class CinemaCameraRepository {
       try {
         final file = File(path);
         if (await file.exists()) await file.delete();
+        final gcsv = File(gcsvSidecarPath(path));
+        if (await gcsv.exists()) await gcsv.delete();
       } catch (_) {
         // Best effort cleanup.
       }
@@ -1393,6 +1510,8 @@ class CinemaCameraRepository {
       try {
         final file = File(media.path);
         if (await file.exists()) await file.delete();
+        final gcsv = File(gcsvSidecarPath(media.path));
+        if (await gcsv.exists()) await gcsv.delete();
       } catch (_) {
         // Best effort cleanup.
       }
@@ -1707,6 +1826,53 @@ class CinemaCameraRepository {
         'nativeCameraSetGeometricDistortion',
         <String, dynamic>{'enabled': enabled},
       );
+    } catch (_) {}
+  }
+
+  Future<double> nativeCameraGetFocusPosition() async {
+    try {
+      final pos = await _videoChannel.invokeMethod<num>(
+        'nativeCameraGetFocusPosition',
+      );
+      return (pos?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+    } catch (_) {
+      return 0.5;
+    }
+  }
+
+  Future<void> nativeCameraStartFocusPull({
+    required double target,
+    required double duration,
+  }) async {
+    try {
+      await _videoChannel.invokeMethod<bool>(
+        'nativeCameraStartFocusPull',
+        <String, dynamic>{
+          'target': target.clamp(0.0, 1.0),
+          'duration': duration.clamp(0.25, 5.0),
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> nativeCameraRampZoom({
+    required double targetZoom,
+    required double rate,
+  }) async {
+    try {
+      await _videoChannel.invokeMethod<bool>(
+        'nativeCameraRampZoom',
+        <String, dynamic>{
+          'targetZoom': targetZoom,
+          'rate': rate.clamp(0.35, 8.0),
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> nativeCameraCancelZoomRamp() async {
+    try {
+      await _videoChannel.invokeMethod<bool>('nativeCameraCancelZoomRamp');
     } catch (_) {}
   }
 

@@ -16,6 +16,8 @@ class ProCaptureCapabilities {
   final bool supportsAppleLog;
   final bool supportsProRes;
   final bool supports48MP;
+  final bool supportsSlowMo120;
+  final bool supportsHevc10;
 
   const ProCaptureCapabilities({
     required this.available,
@@ -27,6 +29,8 @@ class ProCaptureCapabilities {
     required this.supportsAppleLog,
     required this.supportsProRes,
     this.supports48MP = false,
+    this.supportsSlowMo120 = false,
+    this.supportsHevc10 = true,
   });
 
   /// Used before the native side has answered (and on a simulator).
@@ -40,6 +44,8 @@ class ProCaptureCapabilities {
     supportsAppleLog: false,
     supportsProRes: false,
     supports48MP: false,
+    supportsSlowMo120: false,
+    supportsHevc10: true,
   );
 
   factory ProCaptureCapabilities.fromMap(Map<Object?, Object?> map) {
@@ -62,6 +68,8 @@ class ProCaptureCapabilities {
       supportsAppleLog: map['supportsAppleLog'] == true,
       supportsProRes: map['supportsProRes'] == true,
       supports48MP: map['supports48MP'] == true,
+      supportsSlowMo120: map['supportsSlowMo120'] == true,
+      supportsHevc10: map['supportsHevc10'] != false,
     );
   }
 

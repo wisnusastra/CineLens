@@ -239,6 +239,22 @@ class CinemaCameraState {
   // v3.8 Anti-Flicker Shutter-Priority Auto-ISO (`'50hz'` | `'60hz'` | `'off'`)
   final String antiFlickerMode;
 
+  // v3.14.0 PRO Rilis B — Cinema Motion, 10-Bit Log & LUT Precision
+  final String videoCodec;         // 'hevc8' | 'hevc10' | 'prores_lt' | 'prores_422' | 'prores_hq'
+  final String bitrateTier;        // 'standard' | 'high' | 'max'
+  final bool cineLogEnabled;
+  final bool lutPrecisionMaster;   // true = 65³ + 1D Shadow Shaper, false = 33³ Fast
+  final bool lutDitherEnabled;     // Temporal blue-noise dither on 8-bit outputs
+  final int offSpeedFps;           // 0 = normal, 60 = 2.5x Slow-Mo (60->24), 120 = 5x Slow-Mo (120->24)
+  final double? focusMarkerA;
+  final double? focusMarkerB;
+  final bool focusAtB;
+  final double focusPullDuration;  // 0.8 | 1.5 | 2.5s
+  final double zoomRampSpeed;      // 0.0 (instant) | 0.8 | 2.0 | 4.5
+  final String audioFormat;        // 'aac' | 'lpcm24'
+  final bool audioStereo;
+  final bool gyroflowEnabled;
+
   const CinemaCameraState({
     required this.tones,
     required this.selectedTone,
@@ -339,6 +355,20 @@ class CinemaCameraState {
     this.watermarkDateStamp = false,
     this.photographerSignature = '',
     this.antiFlickerMode = '50hz',
+    this.videoCodec = 'hevc8',
+    this.bitrateTier = 'standard',
+    this.cineLogEnabled = false,
+    this.lutPrecisionMaster = true,
+    this.lutDitherEnabled = true,
+    this.offSpeedFps = 0,
+    this.focusMarkerA,
+    this.focusMarkerB,
+    this.focusAtB = false,
+    this.focusPullDuration = 1.5,
+    this.zoomRampSpeed = 2.0,
+    this.audioFormat = 'aac',
+    this.audioStereo = false,
+    this.gyroflowEnabled = false,
   });
 
   /// Matrix the live preview uses.
@@ -455,11 +485,42 @@ class CinemaCameraState {
 
   bool get isZoomed => (zoomLevel - activeLensInitialZoom).abs() > 0.02;
 
-  /// True when the native Metal GPU texture already has color grading baked
-  /// into the preview pixels (so Dart skips `ColorFiltered`).
-  bool get isGpuGradingActive => liveMetalEnabled || splitCompareEnabled;
+  /// True when the native Metal GPU texture already has color grading or log monitor
+  /// transform baked into the preview pixels (so Dart skips `ColorFiltered`).
+  bool get isGpuGradingActive =>
+      liveMetalEnabled || splitCompareEnabled || cineLogEnabled;
 
   bool get isTimelapseArmed => captureMode.isVideo && timelapseInterval > 0.0;
+
+  bool get isTenBitVideoCodec =>
+      videoCodec == 'hevc10' || videoCodec.startsWith('prores_');
+
+  bool get isProResVideoCodec =>
+      proResEnabled || videoCodec.startsWith('prores_');
+
+  /// Single source of truth for whether the active video stream burns the Film LUT
+  /// into the recorded `.mov` (`REC LUT`) vs monitoring only (`MON LUT`).
+  bool get isBurnLutForVideoRecording {
+    if (isProResVideoCodec) {
+      return bakeLookIntoProRes && hasRenderableLook;
+    }
+    if (cineLogEnabled) {
+      return directLutRecordingEnabled && hasRenderableLook;
+    }
+    return directLutRecordingEnabled || hasRenderableLook;
+  }
+
+  String get slowMoLabel => offSpeedFps >= 120
+      ? 'SLOW 5×'
+      : (offSpeedFps >= 60 ? 'SLOW 2.5×' : '');
+
+  String get videoCodecShortLabel => switch (videoCodec) {
+        'hevc10' => '10B',
+        'prores_lt' => 'PRORES LT',
+        'prores_422' => 'PRORES 422',
+        'prores_hq' => 'PRORES HQ',
+        _ => '',
+      };
 
   /// SMPTE timecode formatted as `HH:MM:SS:FF` at the active recording FPS.
   String get smpteTimecode {
@@ -475,16 +536,29 @@ class CinemaCameraState {
   /// Estimated remaining video recording time based on free iPhone storage.
   String get remainingStorageLabel {
     if (freeStorageMB <= 0) return '';
-    // Active HEVC bitrate MB/min: 4K (~337 MB/min) vs 1080p (~165 MB/min) vs ProRes (~2500 MB/min)
     final double mbPerMin;
-    if (proResEnabled) {
-      mbPerMin = resolution.isOpenGate ? 3400.0 : 2400.0;
-    } else if (resolution == CaptureResolution.fullHD) {
-      mbPerMin = 165.0;
-    } else if (resolution == CaptureResolution.openGate4x3) {
-      mbPerMin = 495.0;
+    if (isProResVideoCodec) {
+      final base = resolution.isOpenGate ? 3400.0 : 2400.0;
+      mbPerMin = switch (videoCodec) {
+        'prores_lt' => base * 0.68,
+        'prores_hq' => base * 1.48,
+        _ => base,
+      };
     } else {
-      mbPerMin = 335.0;
+      final double baseHevc;
+      if (resolution == CaptureResolution.fullHD) {
+        baseHevc = 165.0;
+      } else if (resolution == CaptureResolution.openGate4x3) {
+        baseHevc = 495.0;
+      } else {
+        baseHevc = 335.0;
+      }
+      final tierMult = switch (bitrateTier) {
+        'high' => 1.55,
+        'max' => 2.25,
+        _ => 1.0,
+      };
+      mbPerMin = baseHevc * tierMult;
     }
     final mins = (freeStorageMB / mbPerMin).floor();
     if (mins < 1) return '<1m';
@@ -622,6 +696,21 @@ class CinemaCameraState {
     bool? watermarkDateStamp,
     String? photographerSignature,
     String? antiFlickerMode,
+    String? videoCodec,
+    String? bitrateTier,
+    bool? cineLogEnabled,
+    bool? lutPrecisionMaster,
+    bool? lutDitherEnabled,
+    int? offSpeedFps,
+    double? focusMarkerA,
+    double? focusMarkerB,
+    bool clearFocusMarkers = false,
+    bool? focusAtB,
+    double? focusPullDuration,
+    double? zoomRampSpeed,
+    String? audioFormat,
+    bool? audioStereo,
+    bool? gyroflowEnabled,
   }) {
     return CinemaCameraState(
       tones: tones ?? this.tones,
@@ -744,6 +833,22 @@ class CinemaCameraState {
       photographerSignature:
           photographerSignature ?? this.photographerSignature,
       antiFlickerMode: antiFlickerMode ?? this.antiFlickerMode,
+      videoCodec: videoCodec ?? this.videoCodec,
+      bitrateTier: bitrateTier ?? this.bitrateTier,
+      cineLogEnabled: cineLogEnabled ?? this.cineLogEnabled,
+      lutPrecisionMaster: lutPrecisionMaster ?? this.lutPrecisionMaster,
+      lutDitherEnabled: lutDitherEnabled ?? this.lutDitherEnabled,
+      offSpeedFps: offSpeedFps ?? this.offSpeedFps,
+      focusMarkerA:
+          clearFocusMarkers ? null : (focusMarkerA ?? this.focusMarkerA),
+      focusMarkerB:
+          clearFocusMarkers ? null : (focusMarkerB ?? this.focusMarkerB),
+      focusAtB: clearFocusMarkers ? false : (focusAtB ?? this.focusAtB),
+      focusPullDuration: focusPullDuration ?? this.focusPullDuration,
+      zoomRampSpeed: zoomRampSpeed ?? this.zoomRampSpeed,
+      audioFormat: audioFormat ?? this.audioFormat,
+      audioStereo: audioStereo ?? this.audioStereo,
+      gyroflowEnabled: gyroflowEnabled ?? this.gyroflowEnabled,
     );
   }
 }

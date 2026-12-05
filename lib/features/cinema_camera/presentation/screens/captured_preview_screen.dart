@@ -472,8 +472,16 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen>
       final origin = box != null
           ? box.localToGlobal(Offset.zero) & box.size
           : const Rect.fromLTWH(0, 0, 1, 1);
+      final files = <XFile>[XFile(path)];
+      final dot = path.lastIndexOf('.');
+      if (dot > 0) {
+        final gcsvPath = '${path.substring(0, dot)}.gcsv';
+        if (File(gcsvPath).existsSync()) {
+          files.add(XFile(gcsvPath));
+        }
+      }
       await Share.shareXFiles(
-        <XFile>[XFile(path)],
+        files,
         sharePositionOrigin: origin,
       );
     } catch (error) {

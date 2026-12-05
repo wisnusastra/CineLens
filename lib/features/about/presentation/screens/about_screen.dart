@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.13.0 PRO';
+  static const String appVersion = '3.14.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,25 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.13.0 PRO',
+        version: 'v3.14.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'True 16-Bit RGBAh Pipeline + 10-Bit HEVC Main10 + ProRes LT / 422 / HQ + Bitrate Tiers (STD / HIGH 100M / MAX 150M+): rekaman video kini diproses dalam presisi floating-point `RGBAh` ke 10-bit HEVC Main10 & varian ProRes sehingga gradasi langit dan kulit jauh lebih halus tanpa banding, lengkap dengan estimasi sisa menit rekam sesuai bitrate',
+                'Upgrade Presisi LUT (65³ Master + 1D Shadow Shaper + 8-Bit Blue-Noise Dither) & CineLog Curve: kubus LUT bawaan naik ke 65³ dengan 1D shadow shaper (~3× detail bayangan gelap) plus 8-bit subtle dither, serta kurva datar `CINE LOG` untuk semua iPhone (termasuk iPhone 14 Pro Max) lengkap dengan monitor LUT aktif (`MON LUT`)',
+                'Off-Speed Cinema Slow-Mo (`2.5× 60→24` & `5× 120→24`): rekam langsung pada 60fps atau 120fps dan tulis mulus ke pace 24fps tanpa audio, siap putar slow-motion sinematik seketika',
+                'A → B Rack Focus Pull (`0.8s / 1.5s / 2.5s`), Motorized Smooth Zoom Ramp, Gyroflow `.gcsv` 200Hz Sidecar & Audio LPCM 24-Bit Stereo: tandai titik fokus A dan B lalu tarik halus lewat 1 tombol di viewfinder, ramp zoom servo via tahan lama tombol lensa, rekam file `.gcsv` otomatis untuk stabilisasi Gyroflow, dan rekam audio uncompressed 24-bit',
+              ]
+            : const [
+                'True 16-Bit RGBAh Pipeline + 10-Bit HEVC Main10 + ProRes LT / 422 / HQ + Custom Bitrate Tiers: video recording now renders in 16-bit half-float `RGBAh` into true 10-bit HEVC Main10 & ProRes variants for banding-free skies and skin tones, with accurate remaining-minute runtime tracking',
+                'LUT Precision Upgrade (65³ Master + 1D Shadow Shaper + 8-Bit Blue-Noise Dither) & Universal CineLog Curve: built-in stocks scale to 65³ with a 1D shadow shaper (~3× finer dark shadow steps) plus subtle 8-bit dither, alongside the flat `CINE LOG` recording curve + live `MON LUT` monitoring on every iPhone',
+                'Off-Speed Cinema Slow-Mo (`2.5× 60→24` & `5× 120→24`): capture at hardware 60/120fps and write directly at 24fps silent cinema cadence',
+                'A → B Rack Focus Pull (`0.8s / 1.5s / 2.5s`), Motorized Smooth Zoom Ramp, 200Hz Gyroflow `.gcsv` Sidecar & 24-Bit LPCM Stereo Audio: mark A/B focus stops and pull hands-free on the viewfinder, long-press lens pills for servo zoom ramps, bundle `.gcsv` IMU logs on share, and capture uncompressed 24-bit PCM sound',
+              ],
+      ),
+      (
+        version: 'v3.13.0 PRO',
+        tag: 'OPTICS',
         items: isId
             ? const [
                 'Open Gate 4:3 (4032×3024) + Dual Safe-Frame Guide (16:9 & 9:16): rekam seluruh area sensor 4:3 secara penuh (24/30fps) lewat `.inputPriority` lengkap dengan garis bantu simultan 16:9 (YouTube) & 9:16 (Reels/TikTok) yang presisi menempel pada bingkai 4:3 — 1 kali take siap potong horizontal & vertikal tanpa kehilangan resolusi',

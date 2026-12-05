@@ -728,6 +728,27 @@ final class ExportProgressReporter {
         self?.nativeEngine?.setGeometricDistortionEnabled(enabled)
         result(true)
 
+      case "nativeCameraGetFocusPosition":
+        result(self?.nativeEngine?.getCurrentFocusPosition() ?? 0.5)
+
+      case "nativeCameraStartFocusPull":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let target = (args["target"] as? NSNumber)?.doubleValue ?? 0.5
+        let duration = (args["duration"] as? NSNumber)?.doubleValue ?? 1.5
+        self?.nativeEngine?.startFocusPull(target: target, duration: duration)
+        result(true)
+
+      case "nativeCameraRampZoom":
+        let args = call.arguments as? [String: Any] ?? [:]
+        let targetZoom = (args["targetZoom"] as? NSNumber)?.doubleValue ?? 1.0
+        let rate = (args["rate"] as? NSNumber)?.doubleValue ?? 2.0
+        self?.nativeEngine?.rampZoom(target: targetZoom, rate: rate)
+        result(true)
+
+      case "nativeCameraCancelZoomRamp":
+        self?.nativeEngine?.cancelZoomRamp()
+        result(true)
+
       case "nativeCameraUpdateGrading":
         let args = call.arguments as? [String: Any] ?? [:]
         self?.nativeEngine?.updateGrading(args: args)
@@ -1009,6 +1030,13 @@ final class ExportProgressReporter {
       }
     }
 
+    let supportsSlowMo120 = device.formats.contains { candidate in
+      let sub = CMFormatDescriptionGetMediaSubType(candidate.formatDescription)
+      let isSdrYuv = (sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        || sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+      return isSdrYuv && candidate.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 119.5 }
+    }
+
     return [
       "available": true,
       "deviceName": device.localizedName,
@@ -1019,6 +1047,8 @@ final class ExportProgressReporter {
       "supportsAppleLog": supportsAppleLog,
       "supportsProRes": supportsProRes,
       "supports48MP": supports48MP,
+      "supportsSlowMo120": supportsSlowMo120,
+      "supportsHevc10": true,
       "appleLogEnabled": appleLogEnabled,
     ]
   }
@@ -4953,9 +4983,13 @@ struct FilmLook {
   let intensity: Double
   let cubeData: Data
 
-  /// Edge length of [cubeData]. Built-in stocks are 33³; an imported `.cube`
-  /// keeps its own size (17³, 33³, 65³…).
+  /// Edge length of [cubeData]. Built-in stocks use 65³ (or 33³ fast mode);
+  /// an imported `.cube` keeps its own size (17³, 33³, 65³…).
   var cubeSize: Int = 33
+
+  /// True when [cubeData] was sampled with the 1D shadow-precision shaper
+  /// so FilmLook applies [FilmEngine.applyShadowShaper] right before [CIColorCube].
+  var usesShadowShaper: Bool = false
 
   /// Mix between the ungraded image and the cube result (0…1).
   var cubeMix: Double = 1.0
@@ -4992,9 +5026,10 @@ struct FilmLook {
     // 1. Colour: tone curve, crosstalk, tints, black/white point.
     var output = image
     var cubeApplied = false
+    let cubeInput = usesShadowShaper ? FilmEngine.applyShadowShaper(to: image) : image
     if usesCube, let cube = CIFilter(name: "CIColorCubeWithColorSpace"),
        let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
-      cube.setValue(image, forKey: kCIInputImageKey)
+      cube.setValue(cubeInput, forKey: kCIInputImageKey)
       cube.setValue(cubeSize, forKey: "inputCubeDimension")
       cube.setValue(cubeData, forKey: "inputCubeData")
       cube.setValue(srgb, forKey: "inputColorSpace")
@@ -5007,7 +5042,7 @@ struct FilmLook {
     }
     if usesCube, !cubeApplied, let cube = CIFilter(name: "CIColorCube") {
       // The working space is sRGB, so the plain cube is equivalent.
-      cube.setValue(image, forKey: kCIInputImageKey)
+      cube.setValue(cubeInput, forKey: kCIInputImageKey)
       cube.setValue(cubeSize, forKey: "inputCubeDimension")
       cube.setValue(cubeData, forKey: "inputCubeData")
       if let graded = cube.outputImage {
@@ -5456,19 +5491,15 @@ struct FilmLook {
 enum FilmEngine {
   private static let cacheLock = NSLock()
   private static var cubeCache: [String: Data] = [:]
+  private static var masterCubeCache: [String: Data] = [:]
+  private static var masterCubeOrder: [String] = []
+  static let shadowShaperGamma: Double = 0.62
 
-  /// Returns the film look for a built-in tone id, or `nil` for the neutral
-  /// "standard" tone, custom tones and imported presets (those keep the
-  /// plain colour-matrix grade).
-  ///
-  /// [effects] overrides the stock's tuned grain/halation/bloom/vignette:
-  /// the cube keeps the stock's colour, but the optical effects follow the
-  /// sliders in the film-emulation panel.
-  /// Fast check whether a built-in stock's 33³ cube is already hot in cache.
-  static func hasCachedCube(for toneId: String?) -> Bool {
+  /// Fast check whether a built-in stock's cube is already hot in cache.
+  static func hasCachedCube(for toneId: String?, highPrecision: Bool = true) -> Bool {
     guard let id = toneId else { return false }
     cacheLock.lock()
-    let hit = cubeCache[id] != nil
+    let hit = highPrecision ? (masterCubeCache[id] != nil) : (cubeCache[id] != nil)
     cacheLock.unlock()
     return hit
   }
@@ -5476,7 +5507,8 @@ enum FilmEngine {
   static func look(
     toneId: String?,
     intensity: Double,
-    effects: FilmEffects? = nil
+    effects: FilmEffects? = nil,
+    highPrecision: Bool = true
   ) -> FilmLook? {
     guard let toneId = toneId, let stock = stocks[toneId] else { return nil }
     let clamped = min(max(intensity, 0.0), 1.0)
@@ -5485,17 +5517,37 @@ enum FilmEngine {
     let acutance = effects?.acutance ?? 0.0
     let filmicRollOff = effects?.filmicRollOff ?? 0.0
 
-    // Cache ONE full-strength (1.0) 33³ cube per toneId and blend intensity on GPU
-    // via `cubeMix` — dragging the Mix slider now runs at 120Hz with 0 CPU rebuilds!
+    let dim = highPrecision ? 65 : 33
+    let shaperGamma: Double? = highPrecision ? shadowShaperGamma : nil
+
+    // Cache ONE full-strength (1.0) cube per toneId (65³+1D Shaper LRU 6 or 33³ LRU 40)
+    // and blend intensity on GPU via `cubeMix` — dragging Mix runs at 120Hz with 0 CPU rebuilds!
     cacheLock.lock()
-    let cached = cubeCache[toneId]
+    let cached = highPrecision ? masterCubeCache[toneId] : cubeCache[toneId]
     cacheLock.unlock()
 
-    let cube = cached ?? makeCube(params: stock, intensity: 1.0)
+    let cube = cached ?? makeCube(
+      params: stock,
+      intensity: 1.0,
+      dimension: dim,
+      inverseShaperGamma: shaperGamma
+    )
     if cached == nil {
       cacheLock.lock()
-      if cubeCache.count >= 40 { cubeCache.removeAll() }
-      cubeCache[toneId] = cube
+      if highPrecision {
+        if let idx = masterCubeOrder.firstIndex(of: toneId) {
+          masterCubeOrder.remove(at: idx)
+        }
+        masterCubeOrder.append(toneId)
+        while masterCubeOrder.count > 6 {
+          let evict = masterCubeOrder.removeFirst()
+          masterCubeCache.removeValue(forKey: evict)
+        }
+        masterCubeCache[toneId] = cube
+      } else {
+        if cubeCache.count >= 40 { cubeCache.removeAll() }
+        cubeCache[toneId] = cube
+      }
       cacheLock.unlock()
     }
 
@@ -5504,6 +5556,8 @@ enum FilmEngine {
       params: params,
       intensity: clamped,
       cubeData: cube,
+      cubeSize: dim,
+      usesShadowShaper: highPrecision,
       cubeMix: clamped,
       effectScale: useStock ? nil : 1.0,
       shadowDepth: shadowDepth,
@@ -5943,20 +5997,31 @@ enum FilmEngine {
     return (min(max(nr, 0.0), 1.0), min(max(ng, 0.0), 1.0), min(max(nb, 0.0), 1.0))
   }
 
-  /// 33^3 RGBA float cube, red varying fastest (the layout Core Image expects),
-  /// blended towards the identity cube by `intensity`.
-  private static func makeCube(params: FilmStockParams, intensity: Double) -> Data {
-    let n = 33
+  /// N³ RGBA float cube, red varying fastest (the layout Core Image expects),
+  /// blended towards the identity cube by `intensity`. When `inverseShaperGamma`
+  /// is set (e.g. 0.62), lattice nodes represent warped shadow-expanded coordinates
+  /// so ~3× more voxels sit in dark shadows while preserving exact midtones/highlights.
+  private static func makeCube(
+    params: FilmStockParams,
+    intensity: Double,
+    dimension: Int = 33,
+    inverseShaperGamma: Double? = nil
+  ) -> Data {
+    let n = dimension
     let last = Double(n - 1)
+    let invExp = inverseShaperGamma.map { 1.0 / max($0, 0.25) }
     var values = [Float]()
     values.reserveCapacity(n * n * n * 4)
 
     for bi in 0..<n {
+      let bu = Double(bi) / last
+      let b = invExp.map { pow(bu, $0) } ?? bu
       for gi in 0..<n {
+        let gu = Double(gi) / last
+        let g = invExp.map { pow(gu, $0) } ?? gu
         for ri in 0..<n {
-          let r = Double(ri) / last
-          let g = Double(gi) / last
-          let b = Double(bi) / last
+          let ru = Double(ri) / last
+          let r = invExp.map { pow(ru, $0) } ?? ru
           let film = filmColor(r: r, g: g, b: b, params: params)
           values.append(Float(r + (film.0 - r) * intensity))
           values.append(Float(g + (film.1 - g) * intensity))
@@ -5968,11 +6033,231 @@ enum FilmEngine {
     return values.withUnsafeBufferPointer { Data(buffer: $0) }
   }
 
-  // MARK: Apple Log IDT & Chiaroscuro Deep Shadow Toe
+  // MARK: Apple Log IDT, CineLog Curve, Shadow Shaper & 8-Bit Dither
 
   private static var appleLogCubeCache: Data?
+  private static var cineLogEncodeCubeCache: Data?
+  private static var cineLogViewCubeCache: Data?
+  private static var shadowShaperCubeCache: Data?
+  private static var ditherTileCache: CIImage?
   private static var shadowDepthFullCubeCache: Data?
   private static var filmicRollOffFullCubeCache: Data?
+
+  /// 1D Shadow-Precision Shaper (`pow(x, 0.62)`) applied immediately before
+  /// shaped 65³ 3D LUTs so dark shadows get ~3× finer quantization steps.
+  static func applyShadowShaper(to image: CIImage) -> CIImage {
+    cacheLock.lock()
+    var cube = shadowShaperCubeCache
+    cacheLock.unlock()
+
+    if cube == nil {
+      let n = 33
+      let last = Double(n - 1)
+      let gExp = shadowShaperGamma
+      var values = [Float]()
+      values.reserveCapacity(n * n * n * 4)
+      for bi in 0..<n {
+        let bv = Float(pow(Double(bi) / last, gExp))
+        for gi in 0..<n {
+          let gv = Float(pow(Double(gi) / last, gExp))
+          for ri in 0..<n {
+            values.append(Float(pow(Double(ri) / last, gExp)))
+            values.append(gv)
+            values.append(bv)
+            values.append(1.0)
+          }
+        }
+      }
+      let built = values.withUnsafeBufferPointer { Data(buffer: $0) }
+      cacheLock.lock()
+      shadowShaperCubeCache = built
+      cacheLock.unlock()
+      cube = built
+    }
+
+    guard let cubeData = cube else { return image }
+    if let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
+       let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
+      filter.setValue(image, forKey: kCIInputImageKey)
+      filter.setValue(33, forKey: "inputCubeDimension")
+      filter.setValue(cubeData, forKey: "inputCubeData")
+      filter.setValue(srgb, forKey: "inputColorSpace")
+      if let out = filter.outputImage {
+        return out.cropped(to: image.extent)
+      }
+    }
+    return image
+  }
+
+  /// CineLens Film-Log Encode (`Rec.709/sRGB -> CineLog`): lifts dark blacks to
+  /// ~0.095 IRE, holds 18% middle grey around 0.38 IRE, and rolls bright peaks into
+  /// a smooth logarithmic shoulder (~0.94 max) with gentle saturation preservation
+  /// so iPhone 14 Pro Max & non-Pro devices capture flexible Log-gradeable video.
+  static func applyCineLogCurve(to image: CIImage) -> CIImage {
+    cacheLock.lock()
+    var cube = cineLogEncodeCubeCache
+    cacheLock.unlock()
+
+    if cube == nil {
+      let n = 33
+      let last = Double(n - 1)
+      var values = [Float]()
+      values.reserveCapacity(n * n * n * 4)
+      func srgbToLin(_ v: Double) -> Double {
+        v <= 0.04045 ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4)
+      }
+      let logDenom = log10(1.0 + 14.0)
+      func encodeLog(_ lin: Double) -> Double {
+        let clamped = max(lin, 0.0)
+        let v = 0.092 + 0.845 * (log10(1.0 + 14.0 * clamped) / logDenom)
+        return min(max(v, 0.0), 0.96)
+      }
+      for bi in 0..<n {
+        let lb = srgbToLin(Double(bi) / last)
+        for gi in 0..<n {
+          let lg = srgbToLin(Double(gi) / last)
+          for ri in 0..<n {
+            let lr = srgbToLin(Double(ri) / last)
+            let y = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+            let mr = y + (lr - y) * 0.86
+            let mg = y + (lg - y) * 0.86
+            let mb = y + (lb - y) * 0.86
+            values.append(Float(encodeLog(mr)))
+            values.append(Float(encodeLog(mg)))
+            values.append(Float(encodeLog(mb)))
+            values.append(1.0)
+          }
+        }
+      }
+      let built = values.withUnsafeBufferPointer { Data(buffer: $0) }
+      cacheLock.lock()
+      cineLogEncodeCubeCache = built
+      cacheLock.unlock()
+      cube = built
+    }
+
+    guard let cubeData = cube,
+          let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
+          let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+    filter.setValue(image, forKey: kCIInputImageKey)
+    filter.setValue(33, forKey: "inputCubeDimension")
+    filter.setValue(cubeData, forKey: "inputCubeData")
+    filter.setValue(srgb, forKey: "inputColorSpace")
+    return filter.outputImage?.cropped(to: image.extent) ?? image
+  }
+
+  /// CineLog Viewing / Monitoring Transform (`CineLog -> Filmic sRGB`) used by
+  /// `MON LUT` live viewfinder & Editor/Export when grading CineLog footage.
+  static func applyCineLogIDT(to image: CIImage) -> CIImage {
+    cacheLock.lock()
+    var cube = cineLogViewCubeCache
+    cacheLock.unlock()
+
+    if cube == nil {
+      let n = 33
+      let last = Double(n - 1)
+      var values = [Float]()
+      values.reserveCapacity(n * n * n * 4)
+      let logDenom = log10(1.0 + 14.0)
+      func decodeLog(_ code: Double) -> Double {
+        let norm = max(0.0, (code - 0.092) / 0.845)
+        return max(0.0, (pow(10.0, norm * logDenom) - 1.0) / 14.0)
+      }
+      func linToSrgb(_ v: Double) -> Double {
+        let c = min(max(v, 0.0), 1.0)
+        return c <= 0.0031308 ? (c * 12.92) : (1.055 * pow(c, 1.0 / 2.4) - 0.055)
+      }
+      for bi in 0..<n {
+        let db = decodeLog(Double(bi) / last)
+        for gi in 0..<n {
+          let dg = decodeLog(Double(gi) / last)
+          for ri in 0..<n {
+            let dr = decodeLog(Double(ri) / last)
+            let y = 0.2126 * dr + 0.7152 * dg + 0.0722 * db
+            let invSat = 1.0 / 0.86
+            let lr = max(0.0, y + (dr - y) * invSat)
+            let lg = max(0.0, y + (dg - y) * invSat)
+            let lb = max(0.0, y + (db - y) * invSat)
+            func roll(_ x: Double) -> Double {
+              linToSrgb(x / (1.0 + x * 0.22) * 1.12)
+            }
+            values.append(Float(min(max(roll(lr), 0.0), 1.0)))
+            values.append(Float(min(max(roll(lg), 0.0), 1.0)))
+            values.append(Float(min(max(roll(lb), 0.0), 1.0)))
+            values.append(1.0)
+          }
+        }
+      }
+      let built = values.withUnsafeBufferPointer { Data(buffer: $0) }
+      cacheLock.lock()
+      cineLogViewCubeCache = built
+      cacheLock.unlock()
+      cube = built
+    }
+
+    guard let cubeData = cube,
+          let filter = CIFilter(name: "CIColorCubeWithColorSpace"),
+          let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+    filter.setValue(image, forKey: kCIInputImageKey)
+    filter.setValue(33, forKey: "inputCubeDimension")
+    filter.setValue(cubeData, forKey: "inputCubeData")
+    filter.setValue(srgb, forKey: "inputColorSpace")
+    return filter.outputImage?.cropped(to: image.extent) ?? image
+  }
+
+  /// Subtle zero-mean temporal R2 blue-noise dither (`±1.1 LSB` at 8-bit) applied
+  /// via Soft Light before 8-bit quantization so smooth skies & dark walls stay free
+  /// of contour banding without altering true color or adding visible grain.
+  static func apply8BitDither(to image: CIImage, frameIndex: Int) -> CIImage {
+    let extent = image.extent
+    guard extent.width > 2, extent.height > 2 else { return image }
+
+    cacheLock.lock()
+    var tile = ditherTileCache
+    cacheLock.unlock()
+
+    if tile == nil {
+      let dim = 64
+      var bytes = [Float](repeating: 0.5, count: dim * dim * 4)
+      let g2 = 1.324717957244746
+      let a1 = 1.0 / g2
+      let a2 = 1.0 / (g2 * g2)
+      for idx in 0..<(dim * dim) {
+        let u = (Double(idx) * a1).truncatingRemainder(dividingBy: 1.0)
+        let v = (Double(idx) * a2).truncatingRemainder(dividingBy: 1.0)
+        let tri = Float(((u + v) - 1.0) * 0.0065)
+        let base = idx * 4
+        bytes[base] = 0.5 + tri
+        bytes[base + 1] = 0.5 + tri
+        bytes[base + 2] = 0.5 + tri
+        bytes[base + 3] = 1.0
+      }
+      let data = bytes.withUnsafeBufferPointer { Data(buffer: $0) }
+      let built = CIImage(
+        bitmapData: data,
+        bytesPerRow: dim * 16,
+        size: CGSize(width: dim, height: dim),
+        format: .RGBAf,
+        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)
+      )
+      cacheLock.lock()
+      ditherTileCache = built
+      cacheLock.unlock()
+      tile = built
+    }
+
+    guard let ditherTile = tile else { return image }
+    let ox = CGFloat((frameIndex * 19) % 64)
+    let oy = CGFloat((frameIndex * 37) % 64)
+    let tiled = ditherTile
+      .transformed(by: CGAffineTransform(translationX: ox, y: oy))
+      .applyingFilter("CIAffineTile")
+      .cropped(to: extent)
+    return tiled.applyingFilter(
+      "CISoftLightBlendMode",
+      parameters: [kCIInputBackgroundImageKey: image]
+    ).cropped(to: extent)
+  }
 
   /// ACES / AgX-inspired Filmic Highlight Roll-Off: smoothly compresses bright
   /// highlights above luma 0.54 while gently desaturating clipped neon peaks
@@ -9090,7 +9375,8 @@ enum PhotoEditor {
 
     if let look = look, look.usesCube,
        let cube = CIFilter(name: "CIColorCubeWithColorSpace") {
-      cube.setValue(ci, forKey: kCIInputImageKey)
+      let cubeIn = look.usesShadowShaper ? FilmEngine.applyShadowShaper(to: ci) : ci
+      cube.setValue(cubeIn, forKey: kCIInputImageKey)
       cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
       cube.setValue(look.cubeData, forKey: "inputCubeData")
       cube.setValue(srgb, forKey: "inputColorSpace")
@@ -11295,7 +11581,8 @@ final class LiveMetalViewfinderPipeline: NSObject,
       if look.usesCube,
          let cube = CIFilter(name: "CIColorCubeWithColorSpace"),
          let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
-        cube.setValue(ci, forKey: kCIInputImageKey)
+        let cubeIn = look.usesShadowShaper ? FilmEngine.applyShadowShaper(to: ci) : ci
+        cube.setValue(cubeIn, forKey: kCIInputImageKey)
         cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
         cube.setValue(look.cubeData, forKey: "inputCubeData")
         cube.setValue(srgb, forKey: "inputColorSpace")
@@ -11587,6 +11874,11 @@ final class NativeCinemaCameraEngine: NSObject,
     0, 0, 0, 1, 0,
   ]
   private var appleLogInput = false
+  private var cineLogEnabled = false
+  private var lutPrecisionMaster = true
+  private var lutDitherEnabled = true
+  private var currentOffSpeedFps: Int = 0
+  private var isOffSpeed120Snapshot: Bool = false
   private var focusPeaking = false
   private var zebraStripes = false
   private var falseColor = false
@@ -11646,6 +11938,29 @@ final class NativeCinemaCameraEngine: NSObject,
   private var recordBitrate: Int = 45_000_000
   private var recordFps: Int = 24
   private var recordProRes: Bool = false
+  private var recordCodec: String = "hevc8"        // "hevc8" | "hevc10" | "prores_lt" | "prores_422" | "prores_hq"
+  private var recordUse16Bit: Bool = false
+  private var recordOffSpeedFps: Int = 0
+  private var offSpeedFrameIndex: Int64 = 0
+  private var recordAudioFormat: String = "aac"    // "aac" | "lpcm24"
+  private var recordAudioStereo: Bool = false
+  private var recordCineLog: Bool = false
+  private var recordGyroflowEnabled: Bool = false
+  private var gyroURL: URL?
+  private var recordMotionManager: CMMotionManager?
+  private let gyroQueue: OperationQueue = {
+    let q = OperationQueue()
+    q.name = "cinelens.gyroflow.gcsv"
+    q.maxConcurrentOperationCount = 1
+    q.qualityOfService = .userInitiated
+    return q
+  }()
+  private let gyroLock = NSLock()
+  private var gyroSamples: [(t: Double, gx: Double, gy: Double, gz: Double)] = []
+  private var gyroAnchorUptime: Double?
+  private var gyroPausedDuration: Double = 0.0
+  private var gyroPauseStartedAt: Double?
+  private var focusPullTimer: DispatchSourceTimer?
   private var recordSize: (Int, Int) = (0, 0)
   private var recordStartResult: FlutterResult?
 
@@ -11673,14 +11988,32 @@ final class NativeCinemaCameraEngine: NSObject,
     return CIContext(options: opts)
   }()
 
-  /// Dedicated real-time sRGB / Rec.709 CIContext for AVAssetWriter video recording:
-  /// matches `previewContext` & Gallery `videoExportContext` 1:1 (eliminates P3->709
-  /// red-channel desaturation and cyan skin shifts when sharing to WhatsApp/IG/TikTok).
+  /// Dedicated real-time sRGB / Rec.709 CIContext for 8-bit AVAssetWriter video recording.
   private static let videoWriterContext: CIContext = {
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)
     var opts: [CIContextOption: Any] = [
       .useSoftwareRenderer: false,
       .workingFormat: CIFormat.BGRA8,
+      .highQualityDownsample: false,
+      .cacheIntermediates: false,
+    ]
+    if let cs = srgb {
+      opts[.workingColorSpace] = cs
+      opts[.outputColorSpace] = cs
+    }
+    if let dev = MTLCreateSystemDefaultDevice() {
+      return CIContext(mtlDevice: dev, options: opts)
+    }
+    return CIContext(options: opts)
+  }()
+
+  /// 16-bit half-float `RGBAh` Metal CIContext for true 10-bit HEVC Main10,
+  /// ProRes 422 LT/422/HQ, and CineLog video recording — eliminates sky/shadow banding!
+  private static let videoWriterContextRGBAh: CIContext = {
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+    var opts: [CIContextOption: Any] = [
+      .useSoftwareRenderer: false,
+      .workingFormat: CIFormat.RGBAh,
       .highQualityDownsample: false,
       .cacheIntermediates: false,
     ]
@@ -11952,6 +12285,8 @@ final class NativeCinemaCameraEngine: NSObject,
     sessionQueue.async { [weak self] in
       guard let self = self else { return }
       self.cancelAntiFlickerTimer()
+      self.focusPullTimer?.cancel()
+      self.focusPullTimer = nil
       if self.session.isRunning {
         self.session.stopRunning()
       }
@@ -11996,7 +12331,12 @@ final class NativeCinemaCameraEngine: NSObject,
     latestDisparityBuffer = nil
     latestVisionMatte = nil
     previewPool = nil
+    let activeMotion = recordMotionManager
+    recordMotionManager = nil
     stateLock.unlock()
+    activeMotion?.stopGyroUpdates()
+    focusPullTimer?.cancel()
+    focusPullTimer = nil
 
     if oldTid >= 0 {
       registry?.unregisterTexture(oldTid)
@@ -12092,6 +12432,7 @@ final class NativeCinemaCameraEngine: NSObject,
     let mode = (rawMode == "video24fps") ? "video24fps" : "photo"
     let resolution = (args["resolution"] as? String) ?? currentResolution
     let fps = (args["fps"] as? NSNumber)?.intValue ?? currentFps
+    let offSpeedFps = (args["offSpeedFps"] as? NSNumber)?.intValue ?? currentOffSpeedFps
     let posStr = (args["position"] as? String) ?? (currentPosition == .front ? "front" : "back")
     let position: AVCaptureDevice.Position = posStr == "front" ? .front : .back
     let requestedLensId = args["lensId"] as? String
@@ -12129,11 +12470,14 @@ final class NativeCinemaCameraEngine: NSObject,
         return
       }
 
-      // Fast path: same physical lens, same mode/resolution/fps/48MP (e.g. 1× <-> 2× on wide sensor)
-      let effectiveReqFps = (mode == "video24fps" && resolution == "openGate4x3") ? min(fps, 30) : fps
+      // Fast path: same physical lens, same mode/resolution/fps/offSpeed/48MP
+      let effectiveReqFps = (mode == "video24fps" && offSpeedFps >= 60)
+        ? offSpeedFps
+        : ((mode == "video24fps" && resolution == "openGate4x3") ? min(fps, 30) : fps)
       let sameHardware = self.activeDevice?.uniqueID == targetDevice.uniqueID
         && self.currentMode == mode
         && self.currentResolution == resolution
+        && self.currentOffSpeedFps == offSpeedFps
         && self.currentFps == effectiveReqFps
         && self.currentHiRes48MP == hiRes48MP
         && self.session.isRunning
@@ -12190,11 +12534,41 @@ final class NativeCinemaCameraEngine: NSObject,
       }
       self.activeDevice = targetDevice
 
-      // 2. Choose clean session preset (Open Gate 4:3 via .inputPriority, 4K/1080p for Video,
-      //    .inputPriority for 60fps, full-sensor .photo for Photo).
+      // 2. Choose clean session preset (Off-Speed 60/120fps, Open Gate 4:3 via .inputPriority,
+      //    4K/1080p for Video, .inputPriority for 60fps, full-sensor .photo for Photo).
       var customVideoFormat: AVCaptureDevice.Format? = nil
       var effectiveFps = fps
-      if isVideo && resolution == "openGate4x3" {
+      var resolvedOffSpeed = 0
+      if isVideo && offSpeedFps >= 60 {
+        let wantTarget = Double(offSpeedFps)
+        let wantW: Int32 = (resolution == "fullHD") ? 1920 : 3840
+        let wantH: Int32 = (resolution == "fullHD") ? 1080 : 2160
+        let sdrHighFps = targetDevice.formats.filter { fmt in
+          let sub = CMFormatDescriptionGetMediaSubType(fmt.formatDescription)
+          let isSdrYuv = (sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            || sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+          let supportsRate = fmt.videoSupportedFrameRateRanges.contains {
+            wantTarget >= $0.minFrameRate && wantTarget <= $0.maxFrameRate + 0.5
+          }
+          return isSdrYuv && supportsRate
+        }
+        customVideoFormat = sdrHighFps.first(where: {
+          let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+          return d.width == wantW && d.height == wantH
+        }) ?? sdrHighFps.filter({
+          let d = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+          return d.width <= 3840 && d.height <= 2160
+        }).max(by: {
+          let d1 = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+          let d2 = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+          return Int(d1.width) * Int(d1.height) < Int(d2.width) * Int(d2.height)
+        })
+        if customVideoFormat != nil {
+          effectiveFps = offSpeedFps
+          resolvedOffSpeed = offSpeedFps
+        }
+      }
+      if customVideoFormat == nil && isVideo && resolution == "openGate4x3" {
         // Open Gate 4:3 (4032x3024 full sensor readout, inspired by Log Cam / Blackmagic):
         // Pick the highest clean 4:3 video-capable format <= 4096px (preferring exact 4032x3024)
         // that supports at least min(fps, 30) fps.
@@ -12225,7 +12599,7 @@ final class NativeCinemaCameraEngine: NSObject,
         if customVideoFormat != nil {
           effectiveFps = min(fps, 30)
         }
-      } else if isVideo && fps > 30 {
+      } else if customVideoFormat == nil && isVideo && fps > 30 {
         let wantW: Int32 = (resolution == "fullHD") ? 1920 : 3840
         let wantH: Int32 = (resolution == "fullHD") ? 1080 : 2160
         customVideoFormat = targetDevice.formats.first(where: { fmt in
@@ -12476,6 +12850,7 @@ final class NativeCinemaCameraEngine: NSObject,
       self.currentMode = mode
       self.currentResolution = resolution
       self.currentFps = effectiveFps
+      self.currentOffSpeedFps = resolvedOffSpeed
       self.currentPosition = position
       self.currentLensId = requestedLensId ?? targetDevice.uniqueID
       self.currentHiRes48MP = hiRes48MP
@@ -12483,6 +12858,7 @@ final class NativeCinemaCameraEngine: NSObject,
 
       self.stateLock.lock()
       self.isVideoModeSnapshot = isVideo
+      self.isOffSpeed120Snapshot = (isVideo && resolvedOffSpeed >= 100)
       self.cinematicActive = false
       self.aeAfLocked = false
       self.latestDisparityBuffer = nil
@@ -12530,6 +12906,8 @@ final class NativeCinemaCameraEngine: NSObject,
       "lenses": lenses,
       "activeLensId": currentLensId ?? device.uniqueID,
       "hasHardwareDepth": hasHardwareDepth,
+      "effectiveCaptureFps": currentFps,
+      "effectiveOffSpeedFps": currentOffSpeedFps,
       "capabilities": caps,
     ]
     DispatchQueue.main.async { result(payload) }
@@ -12579,6 +12957,9 @@ final class NativeCinemaCameraEngine: NSObject,
     let clamped = CGFloat(min(max(factor, minZ), maxZ))
     do {
       try device.lockForConfiguration()
+      if device.isRampingVideoZoom {
+        device.cancelVideoZoomRamp()
+      }
       device.videoZoomFactor = clamped
       device.unlockForConfiguration()
     } catch {}
@@ -12588,6 +12969,89 @@ final class NativeCinemaCameraEngine: NSObject,
     sessionQueue.async { [weak self] in
       guard let self = self, let device = self.activeDevice else { return }
       self.applyZoomLocked(device: device, factor: zoom)
+    }
+  }
+
+  /// Motorized Smooth Cinema Zoom Ramp (Blackmagic-style servo lens glide).
+  func rampZoom(target: Double, rate: Double) {
+    sessionQueue.async { [weak self] in
+      guard let self = self, let device = self.activeDevice else { return }
+      let minZ = Double(device.minAvailableVideoZoomFactor)
+      let maxZ = min(Double(device.activeFormat.videoMaxZoomFactor), 12.0)
+      let clampedTarget = CGFloat(min(max(target, minZ), maxZ))
+      let clampedRate = Float(min(max(rate, 0.35), 8.0))
+      do {
+        try device.lockForConfiguration()
+        if device.isRampingVideoZoom {
+          device.cancelVideoZoomRamp()
+        }
+        device.ramp(toVideoZoomFactor: clampedTarget, withRate: clampedRate)
+        device.unlockForConfiguration()
+      } catch {}
+    }
+  }
+
+  func cancelZoomRamp() {
+    sessionQueue.async { [weak self] in
+      guard let self = self, let device = self.activeDevice else { return }
+      do {
+        try device.lockForConfiguration()
+        if device.isRampingVideoZoom {
+          device.cancelVideoZoomRamp()
+        }
+        device.unlockForConfiguration()
+      } catch {}
+    }
+  }
+
+  func getCurrentFocusPosition() -> Double {
+    guard let dev = activeDevice else { return 0.5 }
+    return Double(dev.lensPosition)
+  }
+
+  /// A -> B Hardware Lens Focus Pull using 60Hz cubic ease-in-out curve on `sessionQueue`.
+  func startFocusPull(target: Double, duration: Double) {
+    let clampedTarget = min(max(target, 0.0), 1.0)
+    let dur = min(max(duration, 0.25), 5.0)
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            let dev = self.activeDevice,
+            dev.isLockingFocusWithCustomLensPositionSupported else { return }
+      self.focusPullTimer?.cancel()
+      self.focusPullTimer = nil
+      let startPos = Double(dev.lensPosition)
+      if abs(clampedTarget - startPos) < 0.004 {
+        do {
+          try dev.lockForConfiguration()
+          dev.setFocusModeLocked(lensPosition: Float(clampedTarget), completionHandler: nil)
+          dev.unlockForConfiguration()
+        } catch {}
+        return
+      }
+      let startWall = CACurrentMediaTime()
+      let timer = DispatchSource.makeTimerSource(queue: self.sessionQueue)
+      timer.schedule(deadline: .now(), repeating: .milliseconds(16), leeway: .milliseconds(2))
+      timer.setEventHandler { [weak self, weak dev] in
+        guard let self = self, let dev = dev else {
+          timer.cancel()
+          return
+        }
+        let elapsed = CACurrentMediaTime() - startWall
+        let rawT = min(max(elapsed / dur, 0.0), 1.0)
+        let smoothT = rawT * rawT * (3.0 - 2.0 * rawT)
+        let nextPos = Float(startPos + (clampedTarget - startPos) * smoothT)
+        do {
+          try dev.lockForConfiguration()
+          dev.setFocusModeLocked(lensPosition: nextPos, completionHandler: nil)
+          dev.unlockForConfiguration()
+        } catch {}
+        if rawT >= 1.0 {
+          timer.cancel()
+          self.focusPullTimer = nil
+        }
+      }
+      self.focusPullTimer = timer
+      timer.resume()
     }
   }
 
@@ -13323,6 +13787,10 @@ final class NativeCinemaCameraEngine: NSObject,
     if let m = matrix, m.count == 20 { activeMatrix = m }
     if let v = args["liveMetal"] as? Bool { liveMetalEnabled = v }
     if let v = args["appleLogInput"] as? Bool { appleLogInput = v }
+    if let v = args["cineLog"] as? Bool { cineLogEnabled = v }
+    if let v = args["lutPrecisionMaster"] as? Bool { lutPrecisionMaster = v }
+    if let v = args["lutDither"] as? Bool { lutDitherEnabled = v }
+    let highPrec = lutPrecisionMaster
     if let v = args["focusPeaking"] as? Bool { focusPeaking = v }
     if let v = args["zebraStripes"] as? Bool { zebraStripes = v }
     if let v = args["falseColor"] as? Bool { falseColor = v }
@@ -13365,12 +13833,13 @@ final class NativeCinemaCameraEngine: NSObject,
     // Mix / Halation / Bloom / Deep Shadow / Acutance / Roll-Off / Grain / Vignette
     // responds at true 60-120Hz with ZERO `lutQueue` latency or dropped frames!
     let canUpdateSynchronously = (imported == nil)
-      && (toneId == nil || FilmEngine.hasCachedCube(for: toneId))
+      && (toneId == nil || FilmEngine.hasCachedCube(for: toneId, highPrecision: highPrec))
     if canUpdateSynchronously {
       var look = FilmEngine.look(
         toneId: toneId,
         intensity: intensity,
-        effects: effects
+        effects: effects,
+        highPrecision: highPrec
       )
       if look == nil, let fx = effects, !fx.isNeutral {
         look = FilmEngine.effectsLook(fx)
@@ -13395,7 +13864,8 @@ final class NativeCinemaCameraEngine: NSObject,
       } ?? FilmEngine.look(
         toneId: toneId,
         intensity: intensity,
-        effects: effects
+        effects: effects,
+        highPrecision: highPrec
       )
       if look == nil, let fx = effects, !fx.isNeutral {
         look = FilmEngine.effectsLook(fx)
@@ -13670,6 +14140,18 @@ final class NativeCinemaCameraEngine: NSObject,
     let bitrate = (args["bitrate"] as? NSNumber)?.intValue ?? 45_000_000
     let burnLut = (args["burnLut"] as? Bool) ?? true
     let proRes = (args["proRes"] as? Bool) ?? false
+    let rawCodec = args["videoCodec"] as? String
+    let resolvedCodec: String
+    if let c = rawCodec, ["hevc8", "hevc10", "prores_lt", "prores_422", "prores_hq"].contains(c) {
+      resolvedCodec = c
+    } else {
+      resolvedCodec = proRes ? "prores_422" : "hevc8"
+    }
+    let offSpeed = (args["offSpeedFps"] as? NSNumber)?.intValue ?? 0
+    let audioFmt = (args["audioFormat"] as? String) == "lpcm24" ? "lpcm24" : "aac"
+    let audioSt = (args["audioStereo"] as? Bool) ?? false
+    let cineLog = (args["cineLog"] as? Bool) ?? false
+    let gyroflow = (args["gyroflowEnabled"] as? Bool) ?? false
     let tlInterval = (args["timelapseInterval"] as? NSNumber)?.doubleValue ?? 0.0
 
     stateLock.lock()
@@ -13689,7 +14171,16 @@ final class NativeCinemaCameraEngine: NSObject,
     recordFps = max(fps, 1)
     recordBitrate = max(bitrate, 12_000_000)
     burnLutOnRecord = burnLut
-    recordProRes = proRes
+    recordCodec = resolvedCodec
+    recordProRes = resolvedCodec.hasPrefix("prores_")
+    recordUse16Bit = (resolvedCodec == "hevc10" || resolvedCodec.hasPrefix("prores_"))
+    recordOffSpeedFps = (tlInterval > 0.0) ? 0 : offSpeed
+    offSpeedFrameIndex = 0
+    recordAudioFormat = audioFmt
+    recordAudioStereo = audioSt
+    recordCineLog = cineLog
+    cineLogEnabled = cineLog
+    recordGyroflowEnabled = (gyroflow && tlInterval <= 0.0 && offSpeed == 0)
     timelapseInterval = max(0.0, tlInterval)
     lastTimelapseWallTime = 0.0
     timelapseFrameIndex = 0
@@ -13698,9 +14189,13 @@ final class NativeCinemaCameraEngine: NSObject,
     pausedAccumulatedOffset = .zero
     lastWrittenVideoPTS = nil
     lastWrittenAudioEndPTS = nil
-    let prefix = proRes ? "CINELENS_PRORES_" : "CINELENS_REC_"
-    recordURL = FileManager.default.temporaryDirectory
+    let prefix = recordProRes ? "CINELENS_PRORES_" : "CINELENS_REC_"
+    let vidUrl = FileManager.default.temporaryDirectory
       .appendingPathComponent("\(prefix)\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(8)).mov")
+    recordURL = vidUrl
+    gyroURL = recordGyroflowEnabled
+      ? vidUrl.deletingPathExtension().appendingPathExtension("gcsv")
+      : nil
     recordWriter = nil
     recordVideoInput = nil
     recordAdaptor = nil
@@ -13711,7 +14206,12 @@ final class NativeCinemaCameraEngine: NSObject,
     droppedFrameCount = 0
     isRecording = true
     isWritingFrame = false
+    let startGyro = recordGyroflowEnabled
     stateLock.unlock()
+
+    if startGyro {
+      startGyroflowCapture()
+    }
 
     // Ensure the single capture session + audio session are actively running
     // without resetting an already-settled Anti-Flicker exposure mid-take!
@@ -13754,6 +14254,11 @@ final class NativeCinemaCameraEngine: NSObject,
       isRecordingPaused = true
     }
     stateLock.unlock()
+    gyroLock.lock()
+    if gyroPauseStartedAt == nil {
+      gyroPauseStartedAt = ProcessInfo.processInfo.systemUptime
+    }
+    gyroLock.unlock()
   }
 
   func resumeVideoRecording() {
@@ -13763,6 +14268,12 @@ final class NativeCinemaCameraEngine: NSObject,
       needsPauseOffsetUpdate = true
     }
     stateLock.unlock()
+    gyroLock.lock()
+    if let started = gyroPauseStartedAt {
+      gyroPausedDuration += max(0.0, ProcessInfo.processInfo.systemUptime - started)
+      gyroPauseStartedAt = nil
+    }
+    gyroLock.unlock()
   }
 
   func stopVideoRecording(result: @escaping FlutterResult) {
@@ -13774,6 +14285,8 @@ final class NativeCinemaCameraEngine: NSObject,
     isRecordingPaused = false
     needsPauseOffsetUpdate = false
     recordProRes = false
+    let saveGyroUrl = gyroURL
+    gyroURL = nil
     if let staleStart = recordStartResult {
       recordStartResult = nil
       DispatchQueue.main.async {
@@ -13805,6 +14318,7 @@ final class NativeCinemaCameraEngine: NSObject,
       let vIn = self.recordVideoInput
       let aIn = self.recordAudioInput
       let url = self.recordURL
+      let fpsOut = self.recordFps
       self.recordWriter = nil
       self.recordVideoInput = nil
       self.recordAdaptor = nil
@@ -13812,6 +14326,7 @@ final class NativeCinemaCameraEngine: NSObject,
       self.stateLock.unlock()
 
       guard active, let writer = writer, writer.status == .writing, let url = url else {
+        self.finishGyroflowCapture(writeTo: nil, fps: fpsOut)
         DispatchQueue.main.async {
           done.send(FlutterError(code: "not_recording", message: "No recorded frames.", details: nil))
         }
@@ -13821,8 +14336,13 @@ final class NativeCinemaCameraEngine: NSObject,
       aIn?.markAsFinished()
       writer.finishWriting {
         Self.videoWriterContext.clearCaches()
+        Self.videoWriterContextRGBAh.clearCaches()
         AppDelegate.p3GradingContext.clearCaches()
         AppDelegate.gradingContext.clearCaches()
+        self.finishGyroflowCapture(
+          writeTo: writer.status == .completed ? saveGyroUrl : nil,
+          fps: fpsOut
+        )
         DispatchQueue.main.async {
           if writer.status == .completed {
             done.send(url.path)
@@ -13836,6 +14356,71 @@ final class NativeCinemaCameraEngine: NSObject,
         }
       }
     }
+  }
+
+  // MARK: - Gyroflow .gcsv v1.3 200Hz IMU Sidecar Logger
+
+  private func startGyroflowCapture() {
+    let mm = CMMotionManager()
+    guard mm.isGyroAvailable else { return }
+    gyroLock.lock()
+    gyroSamples.removeAll(keepingCapacity: true)
+    gyroSamples.reserveCapacity(12000)
+    gyroAnchorUptime = nil
+    gyroPausedDuration = 0.0
+    gyroPauseStartedAt = nil
+    recordMotionManager = mm
+    gyroLock.unlock()
+
+    mm.gyroUpdateInterval = 1.0 / 200.0
+    mm.startGyroUpdates(to: gyroQueue) { [weak self] data, _ in
+      guard let self = self, let d = data else { return }
+      self.gyroLock.lock()
+      let isPaused = self.gyroPauseStartedAt != nil
+      if !isPaused && self.gyroSamples.count < 360_000 {
+        let rate = d.rotationRate
+        let shifted = d.timestamp - self.gyroPausedDuration
+        self.gyroSamples.append((t: shifted, gx: rate.x, gy: rate.y, gz: rate.z))
+      }
+      self.gyroLock.unlock()
+    }
+  }
+
+  private func finishGyroflowCapture(writeTo url: URL?, fps: Int) {
+    gyroLock.lock()
+    let mm = recordMotionManager
+    recordMotionManager = nil
+    let samples = gyroSamples
+    let anchor = gyroAnchorUptime
+    gyroSamples.removeAll(keepingCapacity: false)
+    gyroAnchorUptime = nil
+    gyroPausedDuration = 0.0
+    gyroPauseStartedAt = nil
+    gyroLock.unlock()
+
+    mm?.stopGyroUpdates()
+
+    guard let outUrl = url, !samples.isEmpty else { return }
+    let t0 = anchor ?? samples[0].t
+    var lines = String()
+    lines.reserveCapacity(samples.count * 34 + 256)
+    lines += "GYROFLOW IMU LOG\n"
+    lines += "version,1.3\n"
+    lines += "id,CineLens_iPhone\n"
+    lines += "note,CineLens_\(fps)fps\n"
+    lines += "orientation,YxZ\n"
+    lines += "tscale,0.001\n"
+    lines += "gscale,1.0\n"
+    lines += "ascale,0.0001\n"
+    lines += "t,gx,gy,gz\n"
+    for s in samples {
+      let dtMs = (s.t - t0) * 1000.0
+      if dtMs >= -25.0 {
+        let clampedMs = max(0.0, dtMs)
+        lines += String(format: "%.3f,%.6f,%.6f,%.6f\n", clampedMs, s.gx, s.gy, s.gz)
+      }
+    }
+    try? lines.write(to: outUrl, atomically: true, encoding: .utf8)
   }
 
   // MARK: - Decoupled SampleBuffer & Hardware LiDAR Depth Delegates
@@ -13917,7 +14502,7 @@ final class NativeCinemaCameraEngine: NSObject,
   private func handleAudioSample(_ sampleBuffer: CMSampleBuffer) {
     guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
     stateLock.lock()
-    let rec = isRecording && !isRecordingPaused && timelapseInterval <= 0.0 && !needsPauseOffsetUpdate
+    let rec = isRecording && !isRecordingPaused && timelapseInterval <= 0.0 && recordOffSpeedFps < 60 && !needsPauseOffsetUpdate
     stateLock.unlock()
     guard rec else { return }
 
@@ -13928,7 +14513,7 @@ final class NativeCinemaCameraEngine: NSObject,
       let aIn = self.recordAudioInput
       let start = self.recordStartPTS
       let offset = self.pausedAccumulatedOffset
-      let stillRec = self.isRecording && !self.isRecordingPaused && self.timelapseInterval <= 0.0 && !self.needsPauseOffsetUpdate
+      let stillRec = self.isRecording && !self.isRecordingPaused && self.timelapseInterval <= 0.0 && self.recordOffSpeedFps < 60 && !self.needsPauseOffsetUpdate
       self.stateLock.unlock()
       guard stillRec, let w = writer, w.status == .writing,
             let audioIn = aIn, let sPTS = start else { return }
@@ -13961,6 +14546,11 @@ final class NativeCinemaCameraEngine: NSObject,
     let look = activeLook
     let matrix = activeMatrix
     let isLog = appleLogInput
+    let isCineLog = cineLogEnabled
+    let recCineLog = recordCineLog
+    let ditherOn = lutDitherEnabled
+    let recOffSpeed = recordOffSpeedFps
+    let rec16Bit = recordUse16Bit
     let peaking = focusPeaking
     let zebra = zebraStripes
     let fColor = falseColor
@@ -14018,11 +14608,15 @@ final class NativeCinemaCameraEngine: NSObject,
     frameCounter &+= 1
     let fIdx = frameCounter
 
-    // Determine write eligibility & seamless PTS (handles Pause/Resume + 4K Timelapse!)
+    // Determine write eligibility & seamless PTS (Pause/Resume + Timelapse + Off-Speed Slow-Mo 60/120->24fps!)
     var shouldWriteFrame = false
     var writePTS = rawPTS
     if recording && !paused && !isWritingFrame {
-      if tlInterval > 0.0 {
+      if recOffSpeed >= 60 {
+        writePTS = CMTime(value: offSpeedFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
+        offSpeedFrameIndex += 1
+        shouldWriteFrame = true
+      } else if tlInterval > 0.0 {
         if timelapseFrameIndex == 0 || (now - lastTimelapseWallTime) >= tlInterval {
           lastTimelapseWallTime = now
           writePTS = CMTime(value: timelapseFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
@@ -14047,10 +14641,11 @@ final class NativeCinemaCameraEngine: NSObject,
       }
     }
 
-    let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || splitCmp || desq > 1.01
+    let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || isCineLog || splitCmp || desq > 1.01
     let canWrite = shouldWriteFrame
     if canWrite { isWritingFrame = true }
-    let canPreview = wantsGpuGrade && !isRenderingPreview
+    let throttle120 = isOffSpeed120Snapshot && (fIdx % 2 != 0)
+    let canPreview = wantsGpuGrade && !isRenderingPreview && !throttle120
     if canPreview { isRenderingPreview = true }
 
     // FAST ZERO-COPY PATH (Normal Photo / Portrait / Video preview without GPU overlays):
@@ -14086,8 +14681,9 @@ final class NativeCinemaCameraEngine: NSObject,
     let rawCI = CIImage(cvPixelBuffer: srcBuffer)
     let dispCI = hardwareDisparity.map { CIImage(cvPixelBuffer: $0) }
     let pts = writePTS
+    let rawHostSeconds = CMTimeGetSeconds(rawPTS)
 
-    // 1. Async Single-Session HEVC Video Writer (never stalls videoQueue!)
+    // 1. Async Single-Session Video Writer (16-bit RGBAh Main10/ProRes or 8-bit HEVC + Dither)
     if canWrite {
       writerQueue.async { [weak self] in
         guard let self = self else { return }
@@ -14114,7 +14710,10 @@ final class NativeCinemaCameraEngine: NSObject,
               visionRackMix: curVisMix
             )
           }
-          if burnLut {
+          if !burnLut && recCineLog && !isLog {
+            // Monitor-Only LUT (MON LUT) + CineLog: write flat logarithmic 10-bit master
+            fullCI = FilmEngine.applyCineLogCurve(to: fullCI)
+          } else if burnLut {
             fullCI = Self.gradeLiveImage(
               fullCI,
               look: look,
@@ -14123,6 +14722,9 @@ final class NativeCinemaCameraEngine: NSObject,
               isVideo: true,
               frameIndex: Int(fIdx)
             )
+          }
+          if !rec16Bit && ditherOn && (burnLut || recCineLog) {
+            fullCI = FilmEngine.apply8BitDither(to: fullCI, frameIndex: Int(fIdx))
           }
           if desq > 1.01 {
             // Scale Y by 1/desq rather than inflating X past 4096px HEVC hardware encoder limits.
@@ -14143,12 +14745,12 @@ final class NativeCinemaCameraEngine: NSObject,
               to: fullCI
             )
           }
-          self.writeVideoFrame(fullCI, pts: pts)
+          self.writeVideoFrame(fullCI, pts: pts, hostUptime: rawHostSeconds)
         }
       }
     }
 
-    // 2. Async 8-Bit Metal GPU Preview (ONLY when Live Metal / Cinematic Bokeh / DOP Overlays active)
+    // 2. Async Metal GPU Preview
     if canPreview {
       renderQueue.async { [weak self] in
         guard let self = self else { return }
@@ -14206,6 +14808,9 @@ final class NativeCinemaCameraEngine: NSObject,
           self.stateLock.lock()
           let isVidPrev = self.isVideoModeSnapshot
           self.stateLock.unlock()
+          let ungradedMonitor = (!isLog && isCineLog && (!liveMetal || splitCmp))
+            ? FilmEngine.applyCineLogCurve(to: ci)
+            : ci
           var displayImage = liveMetal
             ? Self.gradeLiveImage(
                 ci,
@@ -14214,16 +14819,16 @@ final class NativeCinemaCameraEngine: NSObject,
                 forPreview: true,
                 isVideo: isVidPrev
               )
-            : ci
+            : ungradedMonitor
 
-          // Live 50/50 Before | After LUT Split-Screen Preview (left: RAW sensor, right: 3D LUT)
+          // Live 50/50 Before | After LUT Split-Screen Preview (left: RAW/CineLog, right: 3D LUT)
           if splitCmp {
             let splitX = floor(extent.midX)
             let leftRect = CGRect(x: extent.minX, y: extent.minY, width: max(1, splitX - extent.minX), height: extent.height)
             let dividerRect = CGRect(x: splitX - 1.0, y: extent.minY, width: 2.0, height: extent.height)
             let amberLine = CIImage(color: CIColor(red: 0.90, green: 0.66, blue: 0.23, alpha: 0.95))
               .cropped(to: dividerRect)
-            let rawLeft = ci.cropped(to: leftRect)
+            let rawLeft = ungradedMonitor.cropped(to: leftRect)
             displayImage = amberLine
               .composited(over: rawLeft.composited(over: displayImage))
               .cropped(to: extent)
@@ -14589,7 +15194,8 @@ final class NativeCinemaCameraEngine: NSObject,
       if look.usesCube,
          let cube = CIFilter(name: "CIColorCubeWithColorSpace"),
          let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
-        cube.setValue(ci, forKey: kCIInputImageKey)
+        let cubeIn = look.usesShadowShaper ? FilmEngine.applyShadowShaper(to: ci) : ci
+        cube.setValue(cubeIn, forKey: kCIInputImageKey)
         cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
         cube.setValue(look.cubeData, forKey: "inputCubeData")
         cube.setValue(srgb, forKey: "inputColorSpace")
@@ -14669,7 +15275,7 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
-  private func writeVideoFrame(_ image: CIImage, pts: CMTime) {
+  private func writeVideoFrame(_ image: CIImage, pts: CMTime, hostUptime: Double) {
     let ext = image.extent
     let w = max(2, Int(floor(ext.width / 2.0) * 2.0))
     let h = max(2, Int(floor(ext.height / 2.0) * 2.0))
@@ -14683,44 +15289,107 @@ final class NativeCinemaCameraEngine: NSObject,
       do {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        var useProRes = recordProRes
-        var videoSettings: [String: Any] = [
-          AVVideoCodecKey: useProRes
-            ? AVVideoCodecType.proRes422.rawValue
-            : AVVideoCodecType.hevc.rawValue,
-          AVVideoWidthKey: w,
-          AVVideoHeightKey: h,
-          AVVideoColorPropertiesKey: [
-            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-          ],
+        let colorProps: [String: Any] = [
+          AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+          AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+          AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
         ]
-        if useProRes && !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
-          useProRes = false
-          videoSettings[AVVideoCodecKey] = AVVideoCodecType.hevc.rawValue
+        func settingsFor(_ codec: String) -> ([String: Any], Bool) {
+          switch codec {
+          case "prores_lt":
+            return ([
+              AVVideoCodecKey: AVVideoCodecType.proRes422LT.rawValue,
+              AVVideoWidthKey: w,
+              AVVideoHeightKey: h,
+              AVVideoColorPropertiesKey: colorProps,
+            ], true)
+          case "prores_hq":
+            return ([
+              AVVideoCodecKey: AVVideoCodecType.proRes422HQ.rawValue,
+              AVVideoWidthKey: w,
+              AVVideoHeightKey: h,
+              AVVideoColorPropertiesKey: colorProps,
+            ], true)
+          case "prores_422":
+            return ([
+              AVVideoCodecKey: AVVideoCodecType.proRes422.rawValue,
+              AVVideoWidthKey: w,
+              AVVideoHeightKey: h,
+              AVVideoColorPropertiesKey: colorProps,
+            ], true)
+          case "hevc10":
+            return ([
+              AVVideoCodecKey: AVVideoCodecType.hevc.rawValue,
+              AVVideoWidthKey: w,
+              AVVideoHeightKey: h,
+              AVVideoColorPropertiesKey: colorProps,
+              AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: recordBitrate,
+                AVVideoExpectedSourceFrameRateKey: recordFps,
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String,
+              ],
+            ], true)
+          default:
+            return ([
+              AVVideoCodecKey: AVVideoCodecType.hevc.rawValue,
+              AVVideoWidthKey: w,
+              AVVideoHeightKey: h,
+              AVVideoColorPropertiesKey: colorProps,
+              AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: recordBitrate,
+                AVVideoExpectedSourceFrameRateKey: recordFps,
+              ],
+            ], false)
+          }
         }
-        if !useProRes {
-          videoSettings[AVVideoCompressionPropertiesKey] = [
-            AVVideoAverageBitRateKey: recordProRes ? max(recordBitrate, 80_000_000) : recordBitrate,
-            AVVideoExpectedSourceFrameRateKey: recordFps,
-          ]
+
+        var (videoSettings, actual16Bit) = settingsFor(recordCodec)
+        if !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
+          // Graceful device fallback: ProRes -> HEVC Main10 -> HEVC 8-bit
+          if recordCodec.hasPrefix("prores_") {
+            (videoSettings, actual16Bit) = settingsFor("hevc10")
+          }
+          if !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
+            (videoSettings, actual16Bit) = settingsFor("hevc8")
+          }
         }
+        recordUse16Bit = actual16Bit
+
         let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         vIn.expectsMediaDataInRealTime = true
         if writer.canAdd(vIn) { writer.add(vIn) }
+        let pixelFmt = actual16Bit ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
           assetWriterInput: vIn,
           sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFmt,
             kCVPixelBufferWidthKey as String: w,
             kCVPixelBufferHeightKey as String: h,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
           ]
         )
-        if timelapseInterval <= 0.0 {
-          // Use hardware-recommended AAC settings so stereo 48kHz USB-C mics & Bluetooth HFP mics never crash!
-          let audioSettings: [String: Any] =
+        if timelapseInterval <= 0.0 && recordOffSpeedFps < 60 {
+          let ch = recordAudioStereo ? 2 : 1
+          let desiredAudio: [String: Any]
+          if recordAudioFormat == "lpcm24" {
+            desiredAudio = [
+              AVFormatIDKey: kAudioFormatLinearPCM,
+              AVSampleRateKey: 48000,
+              AVNumberOfChannelsKey: ch,
+              AVLinearPCMBitDepthKey: 24,
+              AVLinearPCMIsFloatKey: false,
+              AVLinearPCMIsBigEndianKey: false,
+              AVLinearPCMIsNonInterleaved: false,
+            ]
+          } else {
+            desiredAudio = [
+              AVFormatIDKey: kAudioFormatMPEG4AAC,
+              AVSampleRateKey: 48000,
+              AVNumberOfChannelsKey: ch,
+              AVEncoderBitRateKey: recordAudioStereo ? 256000 : 192000,
+            ]
+          }
+          let fallbackAudio: [String: Any] =
             self.audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) as? [String: Any]
             ?? [
               AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -14728,8 +15397,11 @@ final class NativeCinemaCameraEngine: NSObject,
               AVSampleRateKey: 44100,
               AVEncoderBitRateKey: 192000,
             ]
-          if writer.canApply(outputSettings: audioSettings, forMediaType: .audio) {
-            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+          let finalAudio = writer.canApply(outputSettings: desiredAudio, forMediaType: .audio)
+            ? desiredAudio
+            : fallbackAudio
+          if writer.canApply(outputSettings: finalAudio, forMediaType: .audio) {
+            let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: finalAudio)
             aIn.expectsMediaDataInRealTime = true
             if writer.canAdd(aIn) {
               writer.add(aIn)
@@ -14744,6 +15416,11 @@ final class NativeCinemaCameraEngine: NSObject,
           recordAdaptor = adaptor
           recordStartPTS = pts
           recordSize = (w, h)
+          if recordGyroflowEnabled && hostUptime.isFinite {
+            gyroLock.lock()
+            gyroAnchorUptime = hostUptime
+            gyroLock.unlock()
+          }
           let cb = recordStartResult
           recordStartResult = nil
           DispatchQueue.main.async { cb?(true) }
@@ -14772,6 +15449,7 @@ final class NativeCinemaCameraEngine: NSObject,
       stateLock.unlock()
       return
     }
+    let use16BitNow = recordUse16Bit
     stateLock.unlock()
 
     var dst: CVPixelBuffer?
@@ -14780,7 +15458,11 @@ final class NativeCinemaCameraEngine: NSObject,
     let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
     let cs = CGColorSpace(name: CGColorSpace.sRGB)
     let opaqueFrame = image.cropped(to: bounds).settingAlphaOne(in: bounds)
-    Self.videoWriterContext.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
+    if use16BitNow {
+      Self.videoWriterContextRGBAh.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
+    } else {
+      Self.videoWriterContext.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
+    }
 
     stateLock.lock()
     if isRecording, recordWriter?.status == .writing, recordVideoInput?.isReadyForMoreMediaData == true {

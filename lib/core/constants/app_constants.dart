@@ -45,6 +45,16 @@ class AppConstants {
   static const String prefVideoStabilizationMode = 'video_stabilization_mode_v1';
   static const String prefGeometricDistortion = 'lens_geometric_distortion_v1';
   static const String prefOpenGateDualGuide = 'open_gate_dual_guide_v1';
+  static const String prefVideoCodec = 'video_codec_v1';
+  static const String prefBitrateTier = 'video_bitrate_tier_v1';
+  static const String prefCineLogEnabled = 'cinelog_curve_enabled_v1';
+  static const String prefLutPrecisionMaster = 'lut_precision_65_master_v1';
+  static const String prefLutDitherEnabled = 'lut_8bit_dither_v1';
+  static const String prefAudioFormat = 'video_audio_format_v1';
+  static const String prefAudioStereo = 'video_audio_stereo_v1';
+  static const String prefGyroflowEnabled = 'gyroflow_gcsv_sidecar_v1';
+  static const String prefZoomRampSpeed = 'zoom_ramp_speed_v1';
+  static const String prefFocusPullDuration = 'focus_pull_duration_v1';
 
   /// Set once the first-install opening clip has been shown. Keeping this as a
   /// versioned key means a future opening can be shown again if needed.

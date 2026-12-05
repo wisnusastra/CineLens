@@ -595,8 +595,11 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   }) {
     final s = AppStrings.of(context);
     final isVideo = state.captureMode.isVideo;
+    final resLabel = state.resolution.isMaxSensor ? '4K' : state.resolution.label;
     final resText = isVideo
-        ? '${state.resolution.isMaxSensor ? '4K' : state.resolution.label}·${state.frameRate.label}'
+        ? (state.offSpeedFps >= 60
+            ? '$resLabel·${state.offSpeedFps}→24'
+            : '$resLabel·${state.frameRate.label}')
         : (state.hiRes48MP ? '48MP' : state.resolution.label);
     final antiFlickerActive =
         isVideo && !state.manualExposureEnabled && state.antiFlickerMode != 'off';
@@ -947,13 +950,56 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           ),
 
         if (!zenMode && !isLandscape) ...[
-          // Portrait Zoom indicator pill
-          if (state.isZoomed || _zoomIndicatorVisible)
+          // Portrait Zoom indicator pill + Floating A<->B Focus Pull button
+          if (state.isZoomed ||
+              _zoomIndicatorVisible ||
+              (state.focusMarkerA != null && state.focusMarkerB != null))
             Positioned(
               left: 0,
               right: 0,
               bottom: 50,
-              child: Center(child: _buildZoomIndicator(state)),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (state.isZoomed || _zoomIndicatorVisible)
+                    _buildZoomIndicator(state),
+                  if ((state.isZoomed || _zoomIndicatorVisible) &&
+                      state.focusMarkerA != null &&
+                      state.focusMarkerB != null)
+                    const SizedBox(width: 8),
+                  if (state.focusMarkerA != null && state.focusMarkerB != null)
+                    GestureDetector(
+                      onTap: () {
+                        if (options.hapticFeedback) {
+                          HapticFeedback.mediumImpact();
+                        }
+                        _notifier.triggerFocusPullAB();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppTheme.cinemaAmber,
+                            width: 1.0,
+                          ),
+                        ),
+                        child: Text(
+                          'PULL ${state.focusAtB ? 'B→A' : 'A→B'} · ${state.focusPullDuration}s',
+                          style: AppTheme.monoStyle(
+                            color: AppTheme.cinemaAmber,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
 
           // Portrait Bottom-of-viewfinder clean Lens Switcher + Quick Tools
@@ -963,7 +1009,43 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             bottom: 10,
             child: _buildViewfinderBottomRow(state, options.hapticFeedback),
           ),
-        ] else if (!zenMode && isLandscape)
+        ] else if (!zenMode && isLandscape) ...[
+          if (state.focusMarkerA != null && state.focusMarkerB != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 52,
+              child: Center(
+                child: GestureDetector(
+                  onTap: () {
+                    if (options.hapticFeedback) HapticFeedback.mediumImpact();
+                    _notifier.triggerFocusPullAB();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppTheme.cinemaAmber,
+                        width: 1.0,
+                      ),
+                    ),
+                    child: Text(
+                      'PULL ${state.focusAtB ? 'B→A' : 'A→B'} · ${state.focusPullDuration}s',
+                      style: AppTheme.monoStyle(
+                        color: AppTheme.cinemaAmber,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           // Landscape Clean Floating Bottom Controls (zero collision with Left/Right rails!)
           Positioned(
             left: 10,
@@ -974,6 +1056,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
               options.hapticFeedback,
             ),
           ),
+        ],
 
         // Self-Timer countdown overlay
         if (_countdownRemaining > 0)
@@ -1124,16 +1207,23 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     final isTorchOn = state.flashMode == FlashMode.torch;
     final hasThermalWarn = state.thermalState >= 2;
     final hasDropWarn = state.isRecordingVideo && state.droppedFrames > 0;
-    final isVideoBurnLut = state.captureMode.isVideo &&
-        (state.proResEnabled
-            ? (state.bakeLookIntoProRes && state.hasRenderableLook)
-            : (state.directLutRecordingEnabled || state.hasRenderableLook));
+    final isVideoBurnLut =
+        state.captureMode.isVideo && state.isBurnLutForVideoRecording;
     final chips = <String>[
       if (state.captureMode.isVideo && state.resolution.isOpenGate) '4:3 OG',
+      if (state.captureMode.isVideo && state.slowMoLabel.isNotEmpty)
+        state.slowMoLabel,
+      if (state.captureMode.isVideo && state.cineLogEnabled) 'CINE LOG',
       if (hasLiveMetal && state.captureMode.isVideo)
         isVideoBurnLut ? 'REC LUT' : 'MON LUT'
       else if (hasLiveMetal)
         'METAL',
+      if (state.captureMode.isVideo &&
+          state.videoCodecShortLabel.isNotEmpty)
+        state.videoCodecShortLabel,
+      if (state.captureMode.isVideo && state.gyroflowEnabled) 'GYRO',
+      if (state.captureMode.isVideo && state.audioFormat == 'lpcm24') 'LPCM24',
+      if (state.lutPrecisionMaster && state.hasRenderableLook) '65³',
       if (state.captureMode.isVideo && state.remainingStorageLabel.isNotEmpty)
         '~${state.remainingStorageLabel}',
       if (state.captureMode.isVideo && state.stabilizationMode == 'off')
@@ -1156,7 +1246,6 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         'WM · ${WatermarkFramePreset.labelFor(state.watermarkStyle).toUpperCase()}'
       else if (state.watermarkDateStamp)
         'DATE',
-      if (state.proResEnabled && state.captureMode.isVideo) 'PRORES',
       if (state.appleLogEnabled) 'LOG',
       if (state.focusPeakingEnabled) 'PEAK',
       if (state.zebraEnabled)
@@ -1488,6 +1577,29 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                                       }
                                       _notifier.switchBackLens(i);
                                     },
+                              onLongPress: state.zoomRampSpeed > 0.2
+                                  ? () {
+                                      if (haptics) {
+                                        HapticFeedback.mediumImpact();
+                                      }
+                                      final lens = state.backLenses[i];
+                                      final activeId = state.backLenses.isNotEmpty
+                                          ? state.backLenses[state
+                                                  .activeBackLensIndex
+                                                  .clamp(
+                                                      0,
+                                                      state.backLenses.length -
+                                                          1)]
+                                              .id
+                                          : '';
+                                      if (lens.id.split('#').first ==
+                                          activeId.split('#').first) {
+                                        _notifier.rampZoomTo(lens.initialZoom);
+                                      } else if (!state.isRecordingVideo) {
+                                        _notifier.switchBackLens(i);
+                                      }
+                                    }
+                                  : null,
                               child: AnimatedContainer(
                                 duration: const Duration(milliseconds: 140),
                                 padding: EdgeInsets.symmetric(

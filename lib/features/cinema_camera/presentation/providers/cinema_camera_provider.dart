@@ -182,6 +182,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'intensity': savedPrefs.intensity,
         'look': initialLook,
         'appleLogInput': false,
+        'cineLog': proImaging.cineLog,
+        'lutPrecisionMaster': proImaging.lutPrecisionMaster,
+        'lutDither': proImaging.lutDither,
         'focusPeaking': false,
         'zebraStripes': false,
         'falseColor': false,
@@ -297,6 +300,21 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       stabilizationMode: proImaging.stabilizationMode,
       geometricDistortionEnabled: proImaging.geometricDistortion,
       openGateDualGuideEnabled: proImaging.openGateDualGuide,
+      videoCodec: (!capabilities.supportsProRes &&
+              proImaging.videoCodec.startsWith('prores_'))
+          ? 'hevc10'
+          : proImaging.videoCodec,
+      proResEnabled: capabilities.supportsProRes &&
+          proImaging.videoCodec.startsWith('prores_'),
+      bitrateTier: proImaging.bitrateTier,
+      cineLogEnabled: proImaging.cineLog,
+      lutPrecisionMaster: proImaging.lutPrecisionMaster,
+      lutDitherEnabled: proImaging.lutDither,
+      audioFormat: proImaging.audioFormat,
+      audioStereo: proImaging.audioStereo,
+      gyroflowEnabled: proImaging.gyroflowEnabled,
+      zoomRampSpeed: proImaging.zoomRampSpeed,
+      focusPullDuration: proImaging.focusPullDuration,
       iso: 400.0.clamp(capabilities.minIso, capabilities.maxIso).toDouble(),
       shutterSeconds: (proImaging.antiFlickerMode == '50hz' ? 1 / 50 : 1 / 48)
           .clamp(
@@ -434,6 +452,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       'intensity': s.intensity,
       'look': s.nativeLook,
       'appleLogInput': s.appleLogEnabled,
+      'cineLog': s.cineLogEnabled,
+      'lutPrecisionMaster': s.lutPrecisionMaster,
+      'lutDither': s.lutDitherEnabled,
       'focusPeaking': s.focusPeakingEnabled,
       'zebraStripes': s.zebraEnabled,
       'falseColor': s.falseColorEnabled,
@@ -790,7 +811,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           await ref.read(cinemaCameraRepositoryProvider).setAppleLog(enabled);
       if (_disposed) return;
       final latest = state.valueOrNull ?? current;
-      final next = latest.copyWith(appleLogEnabled: applied);
+      final next = latest.copyWith(
+        appleLogEnabled: applied,
+        cineLogEnabled: applied ? false : latest.cineLogEnabled,
+      );
       state = AsyncData(next);
       _syncLiveMetalIfActive(next);
 
@@ -823,7 +847,19 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       return;
     }
 
-    state = AsyncData(current.copyWith(proResEnabled: enabled));
+    final nextCodec = enabled
+        ? (current.videoCodec.startsWith('prores_')
+            ? current.videoCodec
+            : 'prores_422')
+        : (current.videoCodec.startsWith('prores_')
+            ? 'hevc10'
+            : current.videoCodec);
+    state = AsyncData(
+      current.copyWith(proResEnabled: enabled, videoCodec: nextCodec),
+    );
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveVideoCodec(nextCodec),
+    );
     _clearProError();
   }
 
@@ -997,6 +1033,220 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     unawaited(
       ref.read(cinemaCameraRepositoryProvider).saveOpenGateDualGuide(enabled),
     );
+  }
+
+  void setVideoCodec(String codec) {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    final allowed = const {
+      'hevc8',
+      'hevc10',
+      'prores_lt',
+      'prores_422',
+      'prores_hq',
+    };
+    final normalized = allowed.contains(codec) ? codec : 'hevc8';
+    final isProRes = normalized.startsWith('prores_');
+    if (isProRes && !current.proCapabilities.supportsProRes) {
+      _setProError(
+        'ProRes membutuhkan iPhone 13 Pro ke atas — gunakan 10B HEVC Main10.',
+      );
+      return;
+    }
+    state = AsyncData(
+      current.copyWith(videoCodec: normalized, proResEnabled: isProRes),
+    );
+    _clearProError();
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveVideoCodec(normalized),
+    );
+  }
+
+  void setBitrateTier(String tier) {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    final normalized =
+        (tier == 'high' || tier == 'max') ? tier : 'standard';
+    state = AsyncData(current.copyWith(bitrateTier: normalized));
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveBitrateTier(normalized),
+    );
+  }
+
+  Future<void> setCineLogEnabled(bool enabled) async {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    final repo = ref.read(cinemaCameraRepositoryProvider);
+    var nextAppleLog = current.appleLogEnabled;
+    if (enabled && nextAppleLog) {
+      try {
+        nextAppleLog = await repo.setAppleLog(false);
+      } catch (_) {}
+    }
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
+    final next = latest.copyWith(
+      cineLogEnabled: enabled,
+      appleLogEnabled: enabled ? false : nextAppleLog,
+      // Auto-upgrade to 10-bit Main10 when enabling CineLog if still on 8-bit
+      videoCodec: (enabled && latest.videoCodec == 'hevc8')
+          ? 'hevc10'
+          : latest.videoCodec,
+    );
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(repo.saveCineLogEnabled(enabled));
+    if (enabled && latest.videoCodec == 'hevc8') {
+      unawaited(repo.saveVideoCodec('hevc10'));
+    }
+  }
+
+  void setLutPrecisionMaster(bool master) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final next = current.copyWith(lutPrecisionMaster: master);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveLutPrecisionMaster(master),
+    );
+  }
+
+  void setLutDitherEnabled(bool enabled) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final next = current.copyWith(lutDitherEnabled: enabled);
+    state = AsyncData(next);
+    _syncLiveMetalIfActive(next);
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveLutDitherEnabled(enabled),
+    );
+  }
+
+  Future<void> setOffSpeedFps(int fps) async {
+    final normalized = fps >= 120 ? 120 : (fps >= 60 ? 60 : 0);
+    await applyCaptureProfile(offSpeedFps: normalized);
+  }
+
+  void setAudioProOptions({String? format, bool? stereo}) {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    final nextFmt =
+        format != null ? (format == 'lpcm24' ? 'lpcm24' : 'aac') : current.audioFormat;
+    final nextStereo = stereo ?? current.audioStereo;
+    state = AsyncData(
+      current.copyWith(audioFormat: nextFmt, audioStereo: nextStereo),
+    );
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .saveAudioProOptions(format: format, stereo: stereo),
+    );
+  }
+
+  void setGyroflowEnabled(bool enabled) {
+    final current = state.valueOrNull;
+    if (current == null || current.isRecordingVideo) return;
+    state = AsyncData(current.copyWith(gyroflowEnabled: enabled));
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveGyroflowEnabled(enabled),
+    );
+  }
+
+  void setZoomRampSpeed(double speed) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final clamped = speed.clamp(0.0, 6.0);
+    state = AsyncData(current.copyWith(zoomRampSpeed: clamped));
+    unawaited(
+      ref.read(cinemaCameraRepositoryProvider).saveZoomRampSpeed(clamped),
+    );
+  }
+
+  Future<void> rampZoomTo(double targetZoom) async {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final clamped = targetZoom.clamp(current.minZoom, current.maxZoom);
+    final rate = current.zoomRampSpeed;
+    if (rate < 0.25) {
+      await setZoomLevel(clamped);
+      return;
+    }
+    state = AsyncData(current.copyWith(zoomLevel: clamped));
+    _lastAppliedZoom = clamped;
+    await ref
+        .read(cinemaCameraRepositoryProvider)
+        .nativeCameraRampZoom(targetZoom: clamped, rate: rate);
+  }
+
+  Future<void> cancelZoomRamp() {
+    return ref.read(cinemaCameraRepositoryProvider).nativeCameraCancelZoomRamp();
+  }
+
+  void setFocusPullDuration(double duration) {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final clamped = duration.clamp(0.5, 4.0);
+    state = AsyncData(current.copyWith(focusPullDuration: clamped));
+    unawaited(
+      ref
+          .read(cinemaCameraRepositoryProvider)
+          .saveFocusPullDuration(clamped),
+    );
+  }
+
+  Future<void> captureFocusMarker(bool isB) async {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final repo = ref.read(cinemaCameraRepositoryProvider);
+    final pos = current.manualFocusEnabled
+        ? current.focusPosition
+        : await repo.nativeCameraGetFocusPosition();
+    if (!current.manualFocusEnabled) {
+      try {
+        await repo.setManualFocus(pos);
+      } catch (_) {}
+    }
+    if (_disposed) return;
+    final latest = state.valueOrNull ?? current;
+    state = AsyncData(
+      latest.copyWith(
+        manualFocusEnabled: true,
+        focusPosition: pos,
+        focusMarkerA: isB ? latest.focusMarkerA : pos,
+        focusMarkerB: isB ? pos : latest.focusMarkerB,
+        focusAtB: isB,
+      ),
+    );
+  }
+
+  Future<void> triggerFocusPullAB() async {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    final a = current.focusMarkerA;
+    final b = current.focusMarkerB;
+    if (a == null || b == null) return;
+    final goToB = !current.focusAtB;
+    final target = goToB ? b : a;
+    state = AsyncData(
+      current.copyWith(
+        manualFocusEnabled: true,
+        focusPosition: target,
+        focusAtB: goToB,
+      ),
+    );
+    await ref
+        .read(cinemaCameraRepositoryProvider)
+        .nativeCameraStartFocusPull(
+          target: target,
+          duration: current.focusPullDuration,
+        );
+  }
+
+  void clearFocusMarkers() {
+    final current = state.valueOrNull;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(clearFocusMarkers: true));
   }
 
   void cycleTimerSeconds() {
@@ -1232,6 +1482,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'mode': current.captureMode.name,
         'resolution': current.resolution.name,
         'fps': current.frameRate.value,
+        'offSpeedFps': current.captureMode.isVideo ? current.offSpeedFps : 0,
         'position': 'back',
         'lensId': option.id,
         'initialZoom': option.initialZoom,
@@ -1376,8 +1627,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// footage looked soft once you zoomed.
   int _videoBitrateFor(
     CaptureResolution resolution,
-    CaptureFrameRate frameRate,
-  ) {
+    CaptureFrameRate frameRate, {
+    String bitrateTier = 'standard',
+    int offSpeedFps = 0,
+  }) {
     final int base;
     if (resolution == CaptureResolution.fullHD) {
       base = 30000000;
@@ -1386,16 +1639,25 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     } else {
       base = 60000000;
     }
-    return frameRate == CaptureFrameRate.fps60 ? base * 3 ~/ 2 : base;
+    final fpsScaled =
+        (frameRate == CaptureFrameRate.fps60 || offSpeedFps >= 60)
+            ? (base * 3 ~/ 2)
+            : base;
+    return switch (bitrateTier) {
+      'high' => (fpsScaled * 3 ~/ 2).clamp(30000000, 140000000),
+      'max' => (fpsScaled * 2).clamp(45000000, 180000000),
+      _ => fpsScaled,
+    };
   }
 
-  /// Switches mode, resolution, frame rate, or 48MP configuration directly on
-  /// our owned single-session `NativeCinemaCameraEngine`.
+  /// Switches mode, resolution, frame rate, off-speed, or 48MP configuration
+  /// directly on our owned single-session `NativeCinemaCameraEngine`.
   Future<void> applyCaptureProfile({
     CinemaCaptureMode? mode,
     CaptureResolution? resolution,
     CaptureFrameRate? frameRate,
     bool? hiRes48MP,
+    int? offSpeedFps,
   }) async {
     final current = state.valueOrNull;
     if (current == null || _isSwitchingProfile) return;
@@ -1407,13 +1669,23 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     }
 
     final nextMode = mode ?? current.captureMode;
-    final nextResolution = resolution ?? current.resolution;
+    var nextResolution = resolution ?? current.resolution;
     var nextFrameRate = frameRate ?? current.frameRate;
+    var nextOffSpeed = offSpeedFps ?? current.offSpeedFps;
+    if (offSpeedFps != null && nextOffSpeed >= 60 && nextResolution.isOpenGate) {
+      // Off-speed 60/120fps slow-mo requires 16:9 high-speed sensor format (not 30fps Open Gate).
+      nextResolution = CaptureResolution.uhd4K;
+    } else if (resolution != null && nextResolution.isOpenGate) {
+      nextOffSpeed = 0;
+    }
     // Open Gate 4032x3024 native sensor readout caps at 30fps on iOS hardware.
     if (nextMode.isVideo &&
         nextResolution.isOpenGate &&
         nextFrameRate == CaptureFrameRate.fps60) {
       nextFrameRate = CaptureFrameRate.fps30;
+    }
+    if (nextOffSpeed >= 60) {
+      nextFrameRate = CaptureFrameRate.fps24;
     }
     final nextHiRes = hiRes48MP ?? current.hiRes48MP;
 
@@ -1423,6 +1695,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       resolution: nextResolution,
       frameRate: nextFrameRate,
       hiRes48MP: nextHiRes,
+      offSpeedFps: nextOffSpeed,
       cinematicRackedToBg: false,
     );
     state = AsyncData(switched);
@@ -1437,6 +1710,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'mode': nextMode.name,
         'resolution': nextResolution.name,
         'fps': nextFrameRate.value,
+        'offSpeedFps': nextMode.isVideo ? nextOffSpeed : 0,
         'position':
             current.lensDirection == CameraLensDirection.front ? 'front' : 'back',
         if (activeLens != null &&
@@ -1462,6 +1736,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       final previewHeight =
           (cfg['previewHeight'] as num?)?.toDouble() ?? current.previewHeight;
       final hasHardwareDepth = cfg['hasHardwareDepth'] == true;
+      final actualOffSpeed = nextMode.isVideo
+          ? ((cfg['effectiveOffSpeedFps'] as num?)?.toInt() ?? 0)
+          : nextOffSpeed;
       final rawCaps = cfg['capabilities'];
       final caps = rawCaps is Map
           ? ProCaptureCapabilities.fromMap(rawCaps)
@@ -1483,6 +1760,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         resolution: nextResolution,
         frameRate: nextFrameRate,
         hiRes48MP: nextHiRes,
+        offSpeedFps: actualOffSpeed,
         isAeAfLocked: false,
         exposureOffset: nextOffset,
         minExposure: minExposure,
@@ -1519,6 +1797,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
             resolution: current.resolution,
             frameRate: current.frameRate,
             hiRes48MP: current.hiRes48MP,
+            offSpeedFps: current.offSpeedFps,
           ),
         );
       }
@@ -2194,6 +2473,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'mode': current.captureMode.name,
         'resolution': current.resolution.name,
         'fps': current.frameRate.value,
+        'offSpeedFps': current.captureMode.isVideo ? current.offSpeedFps : 0,
         'position':
             targetDirection == CameraLensDirection.front ? 'front' : 'back',
         if (targetDirection == CameraLensDirection.back &&
@@ -2367,11 +2647,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     // Unified single-session Native Swift recorder for BOTH HEVC Display P3 AND
     // ProRes 422 `.mov` — eliminates dual AVCaptureSession audio collisions,
     // delegate hijacking, and unstoppable ProRes hangs!
-    final useProRes =
-        current.proResEnabled && current.proCapabilities.supportsProRes;
-    final burnLut = useProRes
-        ? (current.bakeLookIntoProRes && current.hasRenderableLook)
-        : (current.directLutRecordingEnabled || current.hasRenderableLook);
+    final useProRes = current.isProResVideoCodec &&
+        current.proCapabilities.supportsProRes;
+    final effectiveCodec = useProRes
+        ? (current.videoCodec.startsWith('prores_')
+            ? current.videoCodec
+            : 'prores_422')
+        : (current.videoCodec.startsWith('prores_')
+            ? 'hevc10'
+            : current.videoCodec);
+    final burnLut = current.isBurnLutForVideoRecording;
+    final effectiveOffSpeed =
+        current.timelapseInterval > 0 ? 0 : current.offSpeedFps;
+    final playbackFps =
+        effectiveOffSpeed >= 60 ? 24 : current.frameRate.value;
 
     final repo = ref.read(cinemaCameraRepositoryProvider);
     _proResRecording = false;
@@ -2379,10 +2668,21 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     recordingDurationNotifier.value = Duration.zero;
     try {
       await repo.nativeCameraStartVideo(<String, dynamic>{
-        'fps': current.frameRate.value,
-        'bitrate': _videoBitrateFor(current.resolution, current.frameRate),
+        'fps': playbackFps,
+        'bitrate': _videoBitrateFor(
+          current.resolution,
+          current.frameRate,
+          bitrateTier: current.bitrateTier,
+          offSpeedFps: effectiveOffSpeed,
+        ),
+        'videoCodec': effectiveCodec,
         'proRes': useProRes,
         'burnLut': burnLut,
+        'offSpeedFps': effectiveOffSpeed,
+        'audioFormat': current.audioFormat,
+        'audioStereo': current.audioStereo,
+        'cineLog': current.cineLogEnabled,
+        'gyroflowEnabled': current.gyroflowEnabled,
         'timelapseInterval': current.timelapseInterval,
         'grading': _liveMetalConfigFor(current),
       });
