@@ -91,9 +91,9 @@ void main() {
       expect(ogProRes.remainingStorageLabel, '10m');
 
       final ogLong = ogHevc.copyWith(
-        freeStorageMB: 49500, // 100m = 1h 40m
+        freeStorageMB: 49500, // 100m = 1h40m
       );
-      expect(ogLong.remainingStorageLabel, '1h 40m');
+      expect(ogLong.remainingStorageLabel, '1h40m');
 
       final ogLow = ogHevc.copyWith(freeStorageMB: 100);
       expect(ogLow.remainingStorageLabel, '<1m');
