@@ -134,11 +134,11 @@ void main() {
 
     test('gcsvSidecarPath swaps video extension to .gcsv deterministically', () {
       expect(
-        CinemaCameraRepositoryImpl.gcsvSidecarPath('/tmp/CINELENS_REC_123.mov'),
+        CinemaCameraRepository.gcsvSidecarPath('/tmp/CINELENS_REC_123.mov'),
         '/tmp/CINELENS_REC_123.gcsv',
       );
       expect(
-        CinemaCameraRepositoryImpl.gcsvSidecarPath('/docs/video_999.mp4'),
+        CinemaCameraRepository.gcsvSidecarPath('/docs/video_999.mp4'),
         '/docs/video_999.gcsv',
       );
     });
