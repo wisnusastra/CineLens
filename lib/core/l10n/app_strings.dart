@@ -275,8 +275,8 @@ class AppStrings {
         'Khusus lensa fisik clip-on Anamorphic (Moment/Sandmarc). Biarkan OFF untuk lensa iPhone normal.',
       );
   String anamorphicHintActive(double factor) => isId
-      ? '⚠ Aktif (${factor}×) — khusus lensa fisik clip-on Anamorphic. Matikan ke OFF untuk lensa iPhone biasa.'
-      : '⚠ Active (${factor}×) — clip-on Anamorphic lenses only. Switch OFF for standard iPhone lenses.';
+      ? '⚠ Aktif ($factor×) — khusus lensa fisik clip-on Anamorphic. Matikan ke OFF untuk lensa iPhone biasa.'
+      : '⚠ Active ($factor×) — clip-on Anamorphic lenses only. Switch OFF for standard iPhone lenses.';
   String get noCustomPresetsYet => _t(
         'No custom presets yet.\nCreate one via "+ CUSTOM" or share the active tone:',
         'Belum ada preset kustom.\nBuat lewat "+ KUSTOM" atau bagikan tone yang aktif:',

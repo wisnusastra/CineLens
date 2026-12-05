@@ -3072,7 +3072,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               ),
               child: Text(
                 AppStrings.of(context)
-                    .bakedToneWarning(widget.args.bakedToneName ?? ''),
+                    .bakedToneWarning(widget.args.bakedToneName),
                 style: const TextStyle(
                   color: AppTheme.textSecondary,
                   fontSize: 10,

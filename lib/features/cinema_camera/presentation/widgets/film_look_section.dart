@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/l10n/app_strings.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../domain/entities/film_look.dart';
 import '../providers/cinema_camera_provider.dart';
 import '../providers/cinema_camera_state.dart';
