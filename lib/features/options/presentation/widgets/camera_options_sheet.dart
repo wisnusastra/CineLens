@@ -777,7 +777,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             Expanded(
               flex: 2,
               child: _PillChoice(
-                label: '65³ + 1D SHAPER (PRO)',
+                label: '65³ MASTER (PRO)',
                 selected: state.lutPrecisionMaster,
                 compact: true,
                 onTap: () {

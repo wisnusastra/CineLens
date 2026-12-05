@@ -850,102 +850,124 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             ),
           ),
 
-        // Tappable AE/AF LOCK banner at top-center (tap to unlock)
-        if (state.isAeAfLocked && !state.isRecordingVideo)
+        // Unified Non-Overlapping Top HUD:
+        // Tier 1: Left alerts (WARM/DROP) · Center REC timecode / AE-AF Lock · Right Audio dB Meter
+        // Tier 2: LiveScope + Active DOP chips placed cleanly below Tier 1.
+        if (!zenMode || state.isRecordingVideo || state.isAeAfLocked)
           Positioned(
-            top: 10,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: GestureDetector(
-                onTap: () {
-                  if (options.hapticFeedback) HapticFeedback.selectionClick();
-                  _notifier.unlockAeAf();
-                },
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppTheme.cinemaAmber,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+            top: 8,
+            left: 10,
+            right: 10,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (state.isRecordingVideo ||
+                    state.isAeAfLocked ||
+                    (!zenMode && isVideo && state.audioMeterEnabled) ||
+                    (!zenMode &&
+                        (state.thermalState >= 2 ||
+                            (state.isRecordingVideo &&
+                                state.droppedFrames > 0)))) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      const Icon(
-                        Icons.lock_rounded,
-                        color: Colors.black,
-                        size: 11,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'AE/AF LOCK',
-                        style: AppTheme.monoStyle(
-                          color: Colors.black,
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
+                      if (!zenMode &&
+                          (state.thermalState >= 2 ||
+                              (state.isRecordingVideo &&
+                                  state.droppedFrames > 0)))
+                        _buildTopAlertChips(state)
+                      else
+                        const SizedBox(width: 4),
+                      if (state.isRecordingVideo)
+                        Flexible(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: _buildRecordingBadge(state),
+                            ),
+                          ),
+                        )
+                      else if (state.isAeAfLocked)
+                        GestureDetector(
+                          onTap: () {
+                            if (options.hapticFeedback) {
+                              HapticFeedback.selectionClick();
+                            }
+                            _notifier.unlockAeAf();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: AppTheme.cinemaAmber,
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.lock_rounded,
+                                  color: Colors.black,
+                                  size: 11,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'AE/AF LOCK',
+                                  style: AppTheme.monoStyle(
+                                    color: Colors.black,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      else
+                        const Spacer(),
+                      if (!zenMode && isVideo && state.audioMeterEnabled)
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: RepaintBoundary(
+                              child: ValueListenableBuilder<double>(
+                                valueListenable: _notifier.audioPeakNotifier,
+                                builder: (_, db, __) =>
+                                    AudioMeterOverlay(peakDb: db),
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        const SizedBox(width: 4),
                     ],
                   ),
-                ),
-              ),
-            ),
-          ),
-
-        // Top-left active DOP monitors (Live Scope + micro status chips)
-        if (!zenMode)
-          Positioned(
-            top: 10,
-            left: 10,
-            right: 120,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (state.liveScopeEnabled) ...[
-                  RepaintBoundary(
-                    child: ValueListenableBuilder<Map<String, dynamic>?>(
-                      valueListenable: _notifier.liveScopeNotifier,
-                      builder: (_, scope, __) =>
-                          LiveCameraScopeMini(scopeData: scope),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
+                  if (!zenMode) const SizedBox(height: 6),
                 ],
-                _buildActiveBadges(state, hasLiveMetal, options.hapticFeedback),
+                if (!zenMode) ...[
+                  if (state.liveScopeEnabled) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: RepaintBoundary(
+                        child: ValueListenableBuilder<Map<String, dynamic>?>(
+                          valueListenable: _notifier.liveScopeNotifier,
+                          builder: (_, scope, __) =>
+                              LiveCameraScopeMini(scopeData: scope),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  _buildActiveBadges(
+                    state,
+                    hasLiveMetal,
+                    options.hapticFeedback,
+                  ),
+                ],
               ],
-            ),
-          ),
-
-        // Top-center Recording SMPTE Timecode or Audio dB Meter (isolated 120Hz!)
-        if (state.isRecordingVideo)
-          Positioned(
-            top: 10,
-            left: 0,
-            right: 0,
-            child: Center(child: _buildRecordingBadge(state)),
-          )
-        else if (!zenMode && isVideo && state.audioMeterEnabled)
-          Positioned(
-            top: 10,
-            right: 10,
-            child: RepaintBoundary(
-              child: ValueListenableBuilder<double>(
-                valueListenable: _notifier.audioPeakNotifier,
-                builder: (_, db, __) => AudioMeterOverlay(peakDb: db),
-              ),
-            ),
-          ),
-
-        if (!zenMode && state.isRecordingVideo && state.audioMeterEnabled)
-          Positioned(
-            top: 10,
-            right: 10,
-            child: RepaintBoundary(
-              child: ValueListenableBuilder<double>(
-                valueListenable: _notifier.audioPeakNotifier,
-                builder: (_, db, __) => AudioMeterOverlay(peakDb: db),
-              ),
             ),
           ),
 
@@ -1198,6 +1220,49 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     );
   }
 
+  Widget _buildTopAlertChips(CinemaCameraState state) {
+    final hasThermalWarn = state.thermalState >= 2;
+    final hasDropWarn = state.isRecordingVideo && state.droppedFrames > 0;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hasThermalWarn)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppTheme.cinemaRed.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              state.thermalState >= 3 ? 'OVERHEAT' : 'WARM',
+              style: AppTheme.monoStyle(
+                color: Colors.white,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+        if (hasThermalWarn && hasDropWarn) const SizedBox(width: 4),
+        if (hasDropWarn)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: Colors.deepOrange.withValues(alpha: 0.90),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              'DROP ${state.droppedFrames}',
+              style: AppTheme.monoStyle(
+                color: Colors.white,
+                fontSize: 8.5,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildActiveBadges(
     CinemaCameraState state,
     bool hasLiveMetal,
@@ -1205,8 +1270,6 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   ) {
     final hasDesqueeze = state.anamorphicDesqueeze > 1.02;
     final isTorchOn = state.flashMode == FlashMode.torch;
-    final hasThermalWarn = state.thermalState >= 2;
-    final hasDropWarn = state.isRecordingVideo && state.droppedFrames > 0;
     final isVideoBurnLut =
         state.captureMode.isVideo && state.isBurnLutForVideoRecording;
     final chips = <String>[
@@ -1224,7 +1287,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       if (state.captureMode.isVideo && state.gyroflowEnabled) 'GYRO',
       if (state.captureMode.isVideo && state.audioFormat == 'lpcm24') 'LPCM24',
       if (state.lutPrecisionMaster && state.hasRenderableLook) '65³',
-      if (state.captureMode.isVideo && state.remainingStorageLabel.isNotEmpty)
+      if (!state.isRecordingVideo &&
+          state.captureMode.isVideo &&
+          state.remainingStorageLabel.isNotEmpty)
         '~${state.remainingStorageLabel}',
       if (state.captureMode.isVideo && state.stabilizationMode == 'off')
         'STAB OFF'
@@ -1258,11 +1323,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         state.falseColorPreLut ? 'IRE · PRE' : 'IRE',
       if (state.manualFocusEnabled) 'MF',
     ];
-    if (chips.isEmpty &&
-        !hasDesqueeze &&
-        !isTorchOn &&
-        !hasThermalWarn &&
-        !hasDropWarn) {
+    if (chips.isEmpty && !hasDesqueeze && !isTorchOn) {
       return const SizedBox.shrink();
     }
 
@@ -1270,38 +1331,6 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       spacing: 4,
       runSpacing: 4,
       children: [
-        if (hasThermalWarn)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: AppTheme.cinemaRed.withValues(alpha: 0.90),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              state.thermalState >= 3 ? 'OVERHEAT' : 'WARM',
-              style: AppTheme.monoStyle(
-                color: Colors.white,
-                fontSize: 8.5,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-          ),
-        if (hasDropWarn)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: Colors.deepOrange.withValues(alpha: 0.90),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              'DROP ${state.droppedFrames}',
-              style: AppTheme.monoStyle(
-                color: Colors.white,
-                fontSize: 8.5,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-          ),
         if (isTorchOn)
           GestureDetector(
             onTap: () {

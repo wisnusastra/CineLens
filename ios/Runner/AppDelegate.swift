@@ -5518,10 +5518,10 @@ enum FilmEngine {
     let filmicRollOff = effects?.filmicRollOff ?? 0.0
 
     let dim = highPrecision ? 65 : 33
-    let shaperGamma: Double? = highPrecision ? shadowShaperGamma : nil
 
-    // Cache ONE full-strength (1.0) cube per toneId (65³+1D Shaper LRU 6 or 33³ LRU 40)
-    // and blend intensity on GPU via `cubeMix` — dragging Mix runs at 120Hz with 0 CPU rebuilds!
+    // Cache ONE full-strength (1.0) direct cube per toneId (65³ LRU 6 or 33³ LRU 40)
+    // and blend intensity on GPU via `cubeMix` — uniform 65³ samples directly in
+    // sRGB without piecewise shadow-shaper discontinuities so dark scenes stay clean!
     cacheLock.lock()
     let cached = highPrecision ? masterCubeCache[toneId] : cubeCache[toneId]
     cacheLock.unlock()
@@ -5530,7 +5530,7 @@ enum FilmEngine {
       params: stock,
       intensity: 1.0,
       dimension: dim,
-      inverseShaperGamma: shaperGamma
+      inverseShaperGamma: nil
     )
     if cached == nil {
       cacheLock.lock()
@@ -5557,7 +5557,7 @@ enum FilmEngine {
       intensity: clamped,
       cubeData: cube,
       cubeSize: dim,
-      usesShadowShaper: highPrecision,
+      usesShadowShaper: false,
       cubeMix: clamped,
       effectScale: useStock ? nil : 1.0,
       shadowDepth: shadowDepth,
@@ -5835,8 +5835,8 @@ enum FilmEngine {
     // skin is ALWAYS recovered cleanly without turning blue or carrot-orange!
     let (h0, s0, v0) = rgbToHsv(origR, origG, origB)
     let skinOrig = hueBell(h0, center: 21.0, halfWidth: 24.0)
-      * smoothstep(0.08, 0.21, s0)
-      * smoothstep(0.09, 0.24, v0)
+      * smoothstep(0.11, 0.26, s0)
+      * smoothstep(0.13, 0.30, v0)
       * (1.0 - smoothstep(0.84, 0.96, v0))
     let warmLightOrig = hueBell(h0, center: 28.0, halfWidth: 32.0)
       * smoothstep(0.76, 0.94, v0)
@@ -5917,20 +5917,22 @@ enum FilmEngine {
 
     case "nocturne_200t":
       // Authentic Stadium Rain Nocturne 200T (calibrated to 200.8° Petroleum Cyan-Teal + Warm Champagne Core):
-      // Driven strictly by original chroma `s0` so neutral walls stay 100% smooth without hue seams.
+      // Driven strictly by original chroma `s0` & gated above near-black sensor noise so dim indoor rooms stay silky smooth.
       let origChroma = smoothstep(0.14, 0.38, s0)
-      let coolPull = hueBell(h, center: 204.0, halfWidth: 95.0) * smoothstep(0.06, 0.28, s)
+      let coolPull = hueBell(h, center: 204.0, halfWidth: 95.0)
+        * smoothstep(0.08, 0.30, s)
+        * smoothstep(0.06, 0.18, v)
       let greenOrig = hueBell(h0, center: 95.0, halfWidth: 48.0) * origChroma * (1.0 - warmLightOrig)
-      h += shortestHueDelta(from: h, to: 201.0) * 0.45 * coolPull
-      h += shortestHueDelta(from: h, to: 197.0) * 0.62 * greenOrig
-      s = min(max(s * (1.0 - 0.36 * greenOrig + 0.13 * coolPull), 0.0), 1.0)
-      v = min(max(v * (1.0 - 0.28 * greenOrig), 0.0), 1.0)
+      h += shortestHueDelta(from: h, to: 201.0) * 0.42 * coolPull
+      h += shortestHueDelta(from: h, to: 197.0) * 0.58 * greenOrig
+      s = min(max(s * (1.0 - 0.34 * greenOrig + 0.10 * coolPull), 0.0), 1.0)
+      v = min(max(v * (1.0 - 0.24 * greenOrig), 0.0), 1.0)
       if warmLightOrig > 0.001 {
         h += shortestHueDelta(from: h, to: 38.0) * 0.78 * warmLightOrig
         s = min(max(s * (1.0 + 0.20 * warmLightOrig), 0.0), 1.0)
         v = min(max(v + 0.22 * warmLightOrig, 0.0), 1.0)
       }
-      skinKeep = 0.54
+      skinKeep = 0.52
 
     default:
       break
@@ -5939,18 +5941,18 @@ enum FilmEngine {
     var (nr, ng, nb) = hsvToRgb(h, s, v)
 
     // Smooth 3-Zone Palette Lock for Filmic Kodak 2383 Soft Orange & Teal (v3.11.0):
-    // - Neutral/cool shadows & concrete/sidewalks (5..74% luma) -> Deep Petrol Teal #153743 / Muted Cyan #2D757E
+    // - Neutral/cool shadows & concrete/sidewalks (10..74% luma) -> Deep Petrol Teal #153743 / Muted Cyan #2D757E
     //   (strictly protects Warm Espresso #3E2517, Burnt Amber #A75410, and human skin!)
     // - True bright highlights ONLY (>68% luma) -> Cream Tungsten #E7DBB1 (never yellows daylight sidewalks!)
     if profile == "teal_orange" {
       let warmProtect = hueBell(h0, center: 28.0, halfWidth: 34.0) * smoothstep(0.12, 0.36, s0)
-      let tealMidW = smoothstep(0.05, 0.16, luma)
+      let tealMidW = smoothstep(0.10, 0.26, luma)
         * (1.0 - smoothstep(0.45, 0.74, luma))
         * (1.0 - 0.85 * warmProtect)
-        * (1.0 - 0.82 * skinOrig) * 0.30
-      nr = nr * (1.0 - tealMidW) + (nr * 0.62) * tealMidW
+        * (1.0 - 0.82 * skinOrig) * 0.28
+      nr = nr * (1.0 - tealMidW) + (nr * 0.66) * tealMidW
       ng = ng * (1.0 - tealMidW) + (ng * 1.04) * tealMidW
-      nb = nb * (1.0 - tealMidW) + (nb * 1.18) * tealMidW
+      nb = nb * (1.0 - tealMidW) + (nb * 1.16) * tealMidW
 
       let creamW = smoothstep(0.68, 1.0, luma)
       nr = nr * (1.0 - 0.01 * creamW) + 0.022 * creamW
@@ -5972,10 +5974,11 @@ enum FilmEngine {
 
     // Backlit-Safe Smart Skin-Tone Recovery: gently restores human skin toward
     // clean natural peach with a softer portrait curve (k: 3.4, pivot: 0.46)
-    // and subtle backlit shadow-skin lift so indoor/backlit faces stay luminous
-    // and warm instead of being crushed into dark muddy shadows.
+    // and midtone backlit lift, while smoothly matching dark-scene luminance
+    // so dim indoor rooms never form bright/dark watercolor patches.
     if skinKeep > 0.0 && skinOrig > 0.001 {
-      let shadowSkinLift = 1.0 + 0.18 * (1.0 - smoothstep(0.16, 0.52, v0))
+      let midMask = smoothstep(0.16, 0.34, v0)
+      let shadowSkinLift = 1.0 + 0.14 * midMask * (1.0 - smoothstep(0.36, 0.65, v0))
       let skR0 = min(max(sCurve(min(origR * 1.00 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
       let skG0 = min(max(sCurve(min(origG * 1.00 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
       let skB0 = min(max(sCurve(min(origB * 0.99 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
@@ -5987,7 +5990,17 @@ enum FilmEngine {
         shV = min(shV * 1.04, 1.0)
         shS *= 0.86
       }
-      let (skR, skG, skB) = hsvToRgb(shH, shS, shV)
+      var (skR, skG, skB) = hsvToRgb(shH, shS, shV)
+      let curLuma = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb
+      let skLuma = 0.2126 * skR + 0.7152 * skG + 0.0722 * skB
+      let darkMatch = 1.0 - smoothstep(0.14, 0.38, v0)
+      if darkMatch > 0.001 && skLuma > 0.005 {
+        let targetLuma = skLuma * (1.0 - darkMatch) + (curLuma * 1.04 + 0.010) * darkMatch
+        let lScale = min(max(targetLuma / skLuma, 0.32), 1.20)
+        skR = min(skR * lScale, 1.0)
+        skG = min(skG * lScale, 1.0)
+        skB = min(skB * lScale, 1.0)
+      }
       let w = skinOrig * skinKeep
       nr = nr * (1.0 - w) + skR * w
       ng = ng * (1.0 - w) + skG * w
@@ -6225,7 +6238,7 @@ enum FilmEngine {
       for idx in 0..<(dim * dim) {
         let u = (Double(idx) * a1).truncatingRemainder(dividingBy: 1.0)
         let v = (Double(idx) * a2).truncatingRemainder(dividingBy: 1.0)
-        let tri = Float(((u + v) - 1.0) * 0.0065)
+        let tri = Float(((u + v) - 1.0) * 0.0038)
         let base = idx * 4
         bytes[base] = 0.5 + tri
         bytes[base + 1] = 0.5 + tri
@@ -6798,12 +6811,12 @@ enum FilmEngine {
         hueProfile: "metro_teal"
       ),
       "nocturne_200t": FilmStockParams(
-        mix: [0.48, 0.08, -0.02, 0.02, 0.90, 0.08, -0.02, 0.16, 1.06],
-        ev: -1.16,
-        k: [6.8, 6.3, 5.9], pivot: [0.63, 0.55, 0.50],
-        sat: 1.13, hlDesat: 0.52, shDesat: 0.05,
-        shadowTint: [-0.008, 0.006, 0.018], hlTint: [0.122, 0.046, -0.118],
-        black: 0.004, white: 0.970, mono: nil,
+        mix: [0.62, 0.06, -0.02, 0.02, 0.94, 0.06, -0.02, 0.14, 1.08],
+        ev: -0.38,
+        k: [5.7, 5.4, 5.1], pivot: [0.55, 0.52, 0.50],
+        sat: 1.08, hlDesat: 0.38, shDesat: 0.08,
+        shadowTint: [-0.012, 0.008, 0.024], hlTint: [0.095, 0.036, -0.088],
+        black: 0.012, white: 0.970, mono: nil,
         grain: 0.14, grainSize: 0.58,
         halation: 0.14, bloom: 0.26,
         vignette: 0.24, soften: 0.0,
@@ -11586,7 +11599,14 @@ final class LiveMetalViewfinderPipeline: NSObject,
         cube.setValue(look.cubeSize, forKey: "inputCubeDimension")
         cube.setValue(look.cubeData, forKey: "inputCubeData")
         cube.setValue(srgb, forKey: "inputColorSpace")
-        graded = cube.outputImage?.cropped(to: extent) ?? ci
+        if let out = cube.outputImage {
+          let mixed = look.cubeMix < 0.999
+            ? FilmLook.scaled(out, by: look.cubeMix).composited(over: ci)
+            : out
+          graded = mixed.cropped(to: extent)
+        } else {
+          graded = ci
+        }
       } else {
         graded = ci
       }
@@ -11968,13 +11988,13 @@ final class NativeCinemaCameraEngine: NSObject,
   private static var zebraMaskCubeCache: [String: Data] = [:]
   private static var zebraStripeTileCache: CIImage?
 
-  /// Dedicated ultra-fast 8-bit Metal CIContext for 60fps live viewfinder
-  /// (gamma sRGB working space so CIColorMatrix, Zebra, and Peaking match recorded output!).
+  /// Dedicated 16-bit half-float Metal CIContext for smooth 60fps live viewfinder
+  /// without 8-bit shadow banding (gamma sRGB working space matches recorded output).
   private static let previewContext: CIContext = {
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)
     var opts: [CIContextOption: Any] = [
       .useSoftwareRenderer: false,
-      .workingFormat: CIFormat.BGRA8,
+      .workingFormat: CIFormat.RGBAh,
       .highQualityDownsample: false,
       .cacheIntermediates: false,
     ]

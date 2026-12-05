@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.14.0 PRO';
+  static const String appVersion = '3.14.1 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.14.0 PRO',
+        version: 'v3.14.1 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Perbaikan Presisi LUT & Bayangan Gelap (65³ Master Direct + Preview Metal 16-Bit RGBAh): menghapus pass `33³` shadow shaper yang memicu garis/cat air di bayangan gelap, beralih ke sampling kubus `65³` langsung + `previewContext` `RGBAh`, menyesuaikan eksposur & transisi skin tone `Nocturne 200T` & `Orange & Teal`, memperbaiki `Mix` slider di Live Preview/Video, serta mengurangi panas GPU saat rekam',
+                'Tata Letak Viewfinder Anti-Tabrakan: menyusun ulang baris atas HUD (`WARM`/`DROP`, pill `REC`, dan meter audio `dB`) di baris tersendiri di atas chip status (`4:3 OG`, `REC LUT`, `10B`, `65³`) dan memindahkan label bingkai `9:16` ke posisi bersih agar tidak pernah saling menimpa',
+              ]
+            : const [
+                'Smooth Dark-Shadow LUT Pipeline (Direct 65³ Master + 16-Bit RGBAh Live Preview): removed the piecewise `33³` shadow-shaper pass that caused watercolor banding in low-light scenes, switched live Metal preview working format to `RGBAh`, refined `Nocturne 200T` & low-light skin recovery blending, fixed live/video `cubeMix` slider blending, and reduced GPU heat while recording',
+                'Zero-Overlap Viewfinder HUD: separated top alerts (`WARM`/`DROP`), centered `REC` pill, and `dB` meter cleanly above the active DOP chips (`4:3 OG`, `REC LUT`, `10B`, `65³`) and repositioned the Open Gate `9:16` guide label clear of top badges',
+              ],
+      ),
+      (
+        version: 'v3.14.0 PRO',
+        tag: 'PRO 10-BIT',
         items: isId
             ? const [
                 'True 16-Bit RGBAh Pipeline + 10-Bit HEVC Main10 + ProRes LT / 422 / HQ + Bitrate Tiers (STD / HIGH 100M / MAX 150M+): rekaman video kini diproses dalam presisi floating-point `RGBAh` ke 10-bit HEVC Main10 & varian ProRes sehingga gradasi langit dan kulit jauh lebih halus tanpa banding, lengkap dengan estimasi sisa menit rekam sesuai bitrate',

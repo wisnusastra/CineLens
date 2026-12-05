@@ -143,12 +143,16 @@ class _GridOverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.1;
     canvas.drawRect(rect9x16.deflate(0.6), paint9x16);
+    // Keep 9:16 label clear of top HUD chips/recording pill in portrait 3:4 Open Gate.
+    final tagY = rect16x9.top > 72
+        ? rect16x9.top - 15
+        : math.max(rect9x16.top + 56, 56.0);
     _drawTag(
       canvas,
       '9:16',
       Offset(
         math.max(rect9x16.left + 6, 6),
-        math.max(rect9x16.top + 4, 4),
+        tagY,
       ),
       const Color(0xFF4CD9E8),
     );
