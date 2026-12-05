@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.11.2 PRO';
+  static const String appVersion = '3.11.3 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.11.2 PRO',
+        version: 'v3.11.3 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Backlit-Safe Skin Recovery & Orange & Teal Indoor Balance: memperlebar deteksi kulit di area bayangan/backlight dan mengganti kurva pemulihan kulit menjadi portrait curve lembut dengan shadow-skin lift halus sehingga wajah di ruangan berpendar lampu atas (backlight) tetap cerah, hangat, dan natural tanpa berubah gelap/kusam',
+                'Fix Video Rec.709 / sRGB 1:1 WYSIWYG Parity: menyelaraskan `videoWriterContext` & metadata warna rekaman langsung ke sRGB / ITU-R BT.709 (sama persis dengan Live Preview & Gallery Export) + alpha 100% solid sehingga warna kulit & merah tidak lagi meredup/bergeser ke cyan saat dikirim ke WhatsApp, Instagram, atau TikTok',
+                'Fix Eksposur Indoor & Tap-to-Expose 50Hz/60Hz Anti-Flicker: menghapus potongan tersembunyi `-0.25 EV` saat tombol `HL` mati agar video indoor tidak gelap, dan mempercepat respons Tap-to-Expose pada wajah yang membelakangi lampu agar metering langsung mengangkat cahaya subjek',
+              ]
+            : const [
+                'Backlit-Safe Skin Recovery & Orange & Teal Indoor Balance: widened low-luma skin protection and upgraded Smart Skin Recovery to a gentle portrait tone curve with subtle shadow-skin lift so backlit indoor faces stay warm, luminous, and natural instead of crushing into muddy dark shadows',
+                'Rec.709 / sRGB 1:1 Video WYSIWYG Parity: unified `videoWriterContext` and AVAssetWriter color tags to sRGB / ITU-R BT.709 (matching Live Preview & Gallery Export) with opaque alpha so warm skin tones never desaturate or shift cyan after sharing to WhatsApp, Instagram, or TikTok',
+                'Balanced Indoor Video AE & Instant Tap-to-Expose on 50Hz/60Hz Anti-Flicker: removed the hidden `-0.25 EV` offset when Highlight Metering (`HL`) is OFF and wired fast-acquire Auto-ISO refresh on tap so tapping a backlit face lifts exposure immediately',
+              ],
+      ),
+      (
+        version: 'v3.11.2 PRO',
+        tag: 'EDGE FIX',
         items: isId
             ? const [
                 'Fix Border Putih Berpendar di Pinggir Output Foto & Video: menghapus efek clampedToExtent() pada mask Halation/Bloom (diganti bantalan hitam murni di luar bingkai) + mengunci alpha 100% solid sebelum CIColorMatrix sehingga tepi foto/video tidak lagi memunculkan bingkai putih kabur saat Halation, Bloom, Clarity, Texture, atau Sharpen aktif',

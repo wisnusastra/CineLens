@@ -5757,9 +5757,9 @@ enum FilmEngine {
     // un-cooled RGB BEFORE strong cool white-balance (`mix`) runs, so human
     // skin is ALWAYS recovered cleanly without turning blue or carrot-orange!
     let (h0, s0, v0) = rgbToHsv(origR, origG, origB)
-    let skinOrig = hueBell(h0, center: 21.0, halfWidth: 22.0)
-      * smoothstep(0.10, 0.25, s0)
-      * smoothstep(0.14, 0.32, v0)
+    let skinOrig = hueBell(h0, center: 21.0, halfWidth: 24.0)
+      * smoothstep(0.08, 0.21, s0)
+      * smoothstep(0.09, 0.24, v0)
       * (1.0 - smoothstep(0.84, 0.96, v0))
     let warmLightOrig = hueBell(h0, center: 28.0, halfWidth: 32.0)
       * smoothstep(0.76, 0.94, v0)
@@ -5790,7 +5790,7 @@ enum FilmEngine {
       h += shortestHueDelta(from: h, to: warmTarget) * (0.62 * warmAccent + 0.52 * warmLightOrig)
       s = min(max(s * (1.0 + 0.20 * coolZone + 0.26 * (warmAccent + warmLightOrig) - 0.44 * greenZone), 0.0), 1.0)
       v = min(max(v * (1.0 - 0.06 * coolZone - 0.22 * greenZone - 0.04 * warmAccent), 0.0), 1.0)
-      skinKeep = 0.68
+      skinKeep = 0.74
 
     case "metro_teal":
       // Electric Cyber-Petrol Night (calibrated to User Cool Helmet video & Ref #1):
@@ -5870,7 +5870,7 @@ enum FilmEngine {
       let tealMidW = smoothstep(0.05, 0.16, luma)
         * (1.0 - smoothstep(0.45, 0.74, luma))
         * (1.0 - 0.85 * warmProtect)
-        * (1.0 - 0.70 * skinOrig) * 0.30
+        * (1.0 - 0.82 * skinOrig) * 0.30
       nr = nr * (1.0 - tealMidW) + (nr * 0.62) * tealMidW
       ng = ng * (1.0 - tealMidW) + (ng * 1.04) * tealMidW
       nb = nb * (1.0 - tealMidW) + (nb * 1.18) * tealMidW
@@ -5893,15 +5893,18 @@ enum FilmEngine {
       }
     }
 
-    // Smart Skin-Tone Recovery: gently restores original human skin toward clean
-    // natural peach (removing excess indoor tungsten orange AND preventing blue cast!)
+    // Backlit-Safe Smart Skin-Tone Recovery: gently restores human skin toward
+    // clean natural peach with a softer portrait curve (k: 3.4, pivot: 0.46)
+    // and subtle backlit shadow-skin lift so indoor/backlit faces stay luminous
+    // and warm instead of being crushed into dark muddy shadows.
     if skinKeep > 0.0 && skinOrig > 0.001 {
-      let skR0 = min(max(sCurve(origR * 0.98, k: 5.5, pivot: 0.51), 0.0), 1.0)
-      let skG0 = min(max(sCurve(origG * 1.00, k: 5.5, pivot: 0.51), 0.0), 1.0)
-      let skB0 = min(max(sCurve(origB * 1.04, k: 5.5, pivot: 0.51), 0.0), 1.0)
+      let shadowSkinLift = 1.0 + 0.18 * (1.0 - smoothstep(0.16, 0.52, v0))
+      let skR0 = min(max(sCurve(min(origR * 1.00 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
+      let skG0 = min(max(sCurve(min(origG * 1.00 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
+      let skB0 = min(max(sCurve(min(origB * 0.99 * shadowSkinLift, 1.0), k: 3.4, pivot: 0.46), 0.0), 1.0)
       var (shH, shS, shV) = rgbToHsv(skR0, skG0, skB0)
-      if shS > 0.30 {
-        shS = 0.30 + (shS - 0.30) * 0.52
+      if shS > 0.32 {
+        shS = 0.32 + (shS - 0.32) * 0.55
       }
       if profile == "rooftop_cyan" {
         shV = min(shV * 1.04, 1.0)
@@ -6463,12 +6466,12 @@ enum FilmEngine {
         vignette: 0.2, soften: 0.12
       ),
       "teal_orange": FilmStockParams(
-        mix: [0.89, 0.02, -0.02, -0.01, 1.01, 0.02, -0.02, 0.08, 1.09],
-        ev: -0.14,
-        k: [6.0, 5.8, 5.6], pivot: [0.52, 0.50, 0.49],
-        sat: 1.04, hlDesat: 0.36, shDesat: 0.14,
+        mix: [0.90, 0.02, -0.02, -0.01, 1.01, 0.02, -0.02, 0.08, 1.08],
+        ev: -0.06,
+        k: [5.4, 5.2, 5.0], pivot: [0.51, 0.495, 0.485],
+        sat: 1.04, hlDesat: 0.36, shDesat: 0.12,
         shadowTint: [-0.022, 0.012, 0.022], hlTint: [0.032, 0.014, -0.052],
-        black: 0.036, white: 0.952, mono: nil,
+        black: 0.038, white: 0.955, mono: nil,
         grain: 0.12, grainSize: 0.56,
         halation: 0.24, bloom: 0.18,
         vignette: 0.16, soften: 0.0,
@@ -11636,17 +11639,18 @@ final class NativeCinemaCameraEngine: NSObject,
     return CIContext(options: opts)
   }()
 
-  /// Dedicated real-time Display P3 CIContext for AVAssetWriter video recording
-  /// (fast 8-bit Display P3 without Lanczos/cache stalls).
+  /// Dedicated real-time sRGB / Rec.709 CIContext for AVAssetWriter video recording:
+  /// matches `previewContext` & Gallery `videoExportContext` 1:1 (eliminates P3->709
+  /// red-channel desaturation and cyan skin shifts when sharing to WhatsApp/IG/TikTok).
   private static let videoWriterContext: CIContext = {
-    let p3 = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)
     var opts: [CIContextOption: Any] = [
       .useSoftwareRenderer: false,
       .workingFormat: CIFormat.BGRA8,
       .highQualityDownsample: false,
       .cacheIntermediates: false,
     ]
-    if let cs = p3 {
+    if let cs = srgb {
       opts[.workingColorSpace] = cs
       opts[.outputColorSpace] = cs
     }
@@ -12286,6 +12290,9 @@ final class NativeCinemaCameraEngine: NSObject,
             if targetDevice.isFocusPointOfInterestSupported {
               targetDevice.focusPointOfInterest = CGPoint(x: 0.5, y: 0.5)
             }
+            if targetDevice.isExposurePointOfInterestSupported {
+              targetDevice.exposurePointOfInterest = CGPoint(x: 0.5, y: 0.5)
+            }
             if targetDevice.isFocusModeSupported(.continuousAutoFocus) {
               targetDevice.focusMode = .continuousAutoFocus
             }
@@ -12630,7 +12637,6 @@ final class NativeCinemaCameraEngine: NSObject,
     let mode = antiFlickerMode
     let isManual = manualExposureActive
     let isLocked = aeAfLocked
-    let userBias = desiredExposureBias
     stateLock.unlock()
     guard mode != "off", !isManual, !isLocked else {
       cancelAntiFlickerTimer()
@@ -12662,9 +12668,10 @@ final class NativeCinemaCameraEngine: NSObject,
     let curDur = CMTimeGetSeconds(device.exposureDuration)
     guard curISO.isFinite, curISO > 0, curDur.isFinite, curDur > 0 else { return }
 
-    // Smooth, strictly-monotonic highlight headroom ramp: -0.25 EV at EV 0.0, tapering
-    // linearly to 0.0 at ±0.5 EV so nudging EV to -0.1 always gets darker (never brighter!).
-    let autoHeadroom: Double = 0.25 * max(0.0, 1.0 - abs(userBias) / 0.5)
+    // Neutral, balanced exposure at EV 0.0 (zero hidden underexposure on indoor backlit
+    // faces!). Users who want deep Chiaroscuro highlight protection use the dedicated `HL`
+    // toggle (-0.9 EV) or swipe EV down directly.
+    let autoHeadroom: Double = 0.0
     let slowDenom: Int32 = (mode == "60hz") ? 30 : 25
     let hasUltraLowLightStep = (steps.first?.denom == slowDenom) && steps.count > 1
     let normalBaseIdx = hasUltraLowLightStep ? 1 : 0
@@ -12910,6 +12917,19 @@ final class NativeCinemaCameraEngine: NSObject,
         device.unlockForConfiguration()
       } catch {}
       self.syncAntiFlickerTimerOnSessionQueue(resetStep: false)
+      // When tapping on a backlit face while 50Hz/60Hz Anti-Flicker is active,
+      // immediately kick fast-acquire Auto-ISO so exposure lifts smoothly to the
+      // tapped subject instead of staying locked to bright background ceiling lights.
+      if exposure && self.isAntiFlickerEngaged {
+        self.antiFlickerEmaValid = false
+        self.antiFlickerSettleUntil = 0
+        self.antiFlickerBiasBoostUntil = CACurrentMediaTime() + 1.0
+        self.stepAntiFlickerAutoISO()
+        self.sessionQueue.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+          guard let self = self, self.isAntiFlickerEngaged else { return }
+          self.stepAntiFlickerAutoISO()
+        }
+      }
     }
 
     return triggerRackFocus(x: clampedX, y: clampedY, forceBackground: nil)
@@ -14381,7 +14401,7 @@ final class NativeCinemaCameraEngine: NSObject,
           AVVideoWidthKey: w,
           AVVideoHeightKey: h,
           AVVideoColorPropertiesKey: [
-            AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65,
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
             AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
           ],
@@ -14468,8 +14488,9 @@ final class NativeCinemaCameraEngine: NSObject,
     guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst) == kCVReturnSuccess,
           let pixelBuf = dst else { return }
     let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-    let cs = CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpace(name: CGColorSpace.sRGB)
-    Self.videoWriterContext.render(image, to: pixelBuf, bounds: bounds, colorSpace: cs)
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)
+    let opaqueFrame = image.cropped(to: bounds).settingAlphaOne(in: bounds)
+    Self.videoWriterContext.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
 
     stateLock.lock()
     if isRecording, recordWriter?.status == .writing, recordVideoInput?.isReadyForMoreMediaData == true {
