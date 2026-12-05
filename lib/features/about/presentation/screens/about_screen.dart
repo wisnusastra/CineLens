@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.14.2 PRO';
+  static const String appVersion = '3.15.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.14.2 PRO',
+        version: 'v3.15.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'UI Pro Design System Refresh (`ui-ux-pro-max` + `design-system`): area sentuh standar iOS `≥ 44pt` pada kontrol HUD & tombol bawah, token warna OLED & scrim kontras tinggi (`≥ 4.5:1`), feedback tekan halus (`_TactilePress`) di semua tombol aksi, ikon vektor seragam (mengganti ikon emoji timer), aksesibilitas VoiceOver (`Semantics`) & dukungan iOS Reduce Motion, plus tombol lipat sub-bar `MIX %` di dek bawah agar viewfinder makin lega',
+                'Konsistensi Bahasa Menyeluruh (EN / ID): menyelaraskan seluruh toast, dialog, label drawer, editor foto/video, dan manajemen preset agar konsisten mengikuti bahasa sistem iPhone tanpa campur bahasa',
+              ]
+            : const [
+                'UI Pro Design System Refresh (`ui-ux-pro-max` + `design-system`): iOS `≥ 44pt` touch targets on HUD & action controls, 3-layer OLED color/spacing/scrim tokens (`≥ 4.5:1` contrast outdoors), uniform tactile press & disabled visuals, vector timer icon replacing emoji, VoiceOver `Semantics` + iOS Reduce Motion compliance, and collapsible `MIX %` tuning sub-tray for a taller viewfinder',
+                'Full Locale Consistency (EN / ID): unified every snackbar, dialog, drawer subtitle, photo/video editor hint, preset sheet, and camera warning cleanly to follow iPhone system language without mixed strings',
+              ],
+      ),
+      (
+        version: 'v3.14.2 PRO',
+        tag: 'ZOOM & UX',
         items: isId
             ? const [
                 'Zoom Lensa Aktif Saat Rekam (`24 ↔ 35 ↔ 48 ↔ 77mm`, atau `13 → 77mm` jika mulai dari 0.5×): tombol panjang fokal kini tetap merespons baik ketuk cepat maupun tahan-lama servo zoom ramp di tengah rekaman tanpa menghentikan sensor',

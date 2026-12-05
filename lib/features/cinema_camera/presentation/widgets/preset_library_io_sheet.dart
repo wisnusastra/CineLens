@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/l10n/app_strings.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../domain/entities/cinema_tone.dart';
 import '../providers/cinema_camera_provider.dart';
@@ -45,27 +46,29 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
   }
 
   Future<void> _handleExportSingle(BuildContext btnContext, CinemaTone tone) async {
+    final s = AppStrings.of(context);
     setState(() => _isBusy = true);
     try {
       await ref.read(cinemaCameraProvider.notifier).exportSingleTone(
             tone,
             shareOriginRect: _shareOriginFromContext(btnContext),
           );
-      _setFeedback('File "${tone.name}.json" siap dibagikan.');
+      _setFeedback(s.jsonSharedReady(tone.name));
     } catch (e) {
-      _setFeedback('Gagal mengekspor preset: $e', isError: true);
+      _setFeedback(s.exportPresetFailed(e), isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
   }
 
   Future<void> _handleExportAllCustom(BuildContext btnContext) async {
+    final s = AppStrings.of(context);
     setState(() => _isBusy = true);
     try {
       await ref.read(cinemaCameraProvider.notifier).exportAllCustomTones(
             shareOriginRect: _shareOriginFromContext(btnContext),
           );
-      _setFeedback('Semua preset kustom berhasil dikemas ke .json.');
+      _setFeedback(s.customPresetCreatedPackaged);
     } catch (e) {
       _setFeedback('$e', isError: true);
     } finally {
@@ -74,14 +77,16 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
   }
 
   Future<void> _handleCopyJson(CinemaTone tone) async {
+    final s = AppStrings.of(context);
     final jsonText =
         ref.read(cinemaCameraProvider.notifier).getToneJsonString(tone);
     await Clipboard.setData(ClipboardData(text: jsonText));
     HapticFeedback.mediumImpact();
-    _setFeedback('JSON "${tone.name}" disalin ke Clipboard.');
+    _setFeedback(s.jsonCopied(tone.name));
   }
 
   Future<void> _handleImportFromFile() async {
+    final s = AppStrings.of(context);
     setState(() => _isBusy = true);
     try {
       final count =
@@ -91,24 +96,23 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
         final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
         messenger.showSnackBar(
-          SnackBar(
-            content: Text('$count preset sinematik berhasil diimpor & diterapkan!'),
-          ),
+          SnackBar(content: Text(s.presetsImportedApplied(count))),
         );
       }
     } on FormatException catch (e) {
       _setFeedback(e.message, isError: true);
     } catch (e) {
-      _setFeedback('Gagal mengimpor file JSON: $e', isError: true);
+      _setFeedback(s.importJsonFailed(e), isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
   }
 
   Future<void> _handleImportFromText() async {
+    final s = AppStrings.of(context);
     final raw = _jsonPasteController.text;
     if (raw.trim().isEmpty) {
-      _setFeedback('Tempelkan kode JSON preset terlebih dahulu.', isError: true);
+      _setFeedback(s.pasteJsonFirst, isError: true);
       return;
     }
 
@@ -122,15 +126,13 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
         final messenger = ScaffoldMessenger.of(context);
         Navigator.of(context).pop();
         messenger.showSnackBar(
-          SnackBar(
-            content: Text('$count preset sinematik berhasil diimpor & diterapkan!'),
-          ),
+          SnackBar(content: Text(s.presetsImportedApplied(count))),
         );
       }
     } on FormatException catch (e) {
       _setFeedback(e.message, isError: true);
     } catch (e) {
-      _setFeedback('Gagal memproses JSON: $e', isError: true);
+      _setFeedback(s.processJsonFailed(e), isError: true);
     } finally {
       if (mounted) setState(() => _isBusy = false);
     }
@@ -171,9 +173,11 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'LUT PRESET SHARE & IMPORT',
-                  style: TextStyle(
+                Text(
+                  AppStrings.of(context).isId
+                      ? 'BAGIKAN & IMPOR PRESET LUT'
+                      : 'LUT PRESET SHARE & IMPORT',
+                  style: const TextStyle(
                     color: AppTheme.cinemaAmber,
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -183,9 +187,10 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                 CupertinoButton(
                   padding: EdgeInsets.zero,
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text(
-                    'Tutup',
-                    style: TextStyle(color: AppTheme.textSecondary, fontSize: 14),
+                  child: Text(
+                    AppStrings.of(context).close,
+                    style: const TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 14),
                   ),
                 ),
               ],
@@ -208,7 +213,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                 _LibraryTab.exportShare: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Text(
-                    'EXPORT / BAGIKAN',
+                    AppStrings.of(context).isId
+                        ? 'EKSPOR / BAGIKAN'
+                        : 'EXPORT / SHARE',
                     style: TextStyle(
                       color: _activeTab == _LibraryTab.exportShare
                           ? Colors.black
@@ -287,10 +294,11 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
             ),
             child: Column(
               children: [
-                const Text(
-                  'Belum ada preset kustom buatan Anda.\nBuat melalui "+ CUSTOM" atau bagikan tone yang sedang aktif:',
+                Text(
+                  AppStrings.of(context).noCustomPresetsYet,
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 12),
+                  style: const TextStyle(
+                      color: AppTheme.textSecondary, fontSize: 12),
                 ),
                 if (activeTone != null) ...[
                   const SizedBox(height: 12),
@@ -305,7 +313,7 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                           ? null
                           : () => _handleExportSingle(btnCtx, activeTone),
                       child: Text(
-                        'Bagikan Tone Aktif (${activeTone.name})',
+                        AppStrings.of(context).shareActiveTone(activeTone.name),
                         style: const TextStyle(
                           color: AppTheme.cinemaAmber,
                           fontSize: 13,
@@ -329,7 +337,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      'Bagikan Semua Custom (${customTones.length} Preset .json)',
+                      AppStrings.of(context).isId
+                          ? 'Bagikan Semua Kustom (${customTones.length} Preset .json)'
+                          : 'Share All Custom (${customTones.length} .json Presets)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -343,9 +353,11 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
-            'DAFTAR CUSTOM PRESET ANDA',
-            style: TextStyle(
+          Text(
+            AppStrings.of(context).isId
+                ? 'DAFTAR PRESET KUSTOM ANDA'
+                : 'YOUR CUSTOM PRESETS',
+            style: const TextStyle(
               color: AppTheme.textSecondary,
               fontSize: 11,
               fontWeight: FontWeight.w700,
@@ -404,7 +416,7 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Salin JSON',
+                        tooltip: AppStrings.of(context).copyJson,
                         onPressed: () => _handleCopyJson(tone),
                         icon: const Icon(
                           CupertinoIcons.doc_on_clipboard,
@@ -414,7 +426,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                       ),
                       Builder(
                         builder: (btnCtx) => IconButton(
-                          tooltip: 'Bagikan File .json',
+                          tooltip: AppStrings.of(context).isId
+                              ? 'Bagikan File .json'
+                              : 'Share .json File',
                           onPressed: _isBusy
                               ? null
                               : () => _handleExportSingle(btnCtx, tone),
@@ -450,12 +464,13 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
               else
                 const Icon(CupertinoIcons.folder_open, size: 18),
               const SizedBox(width: 8),
-              const Flexible(
+              Flexible(
                 child: Text(
-                  'Pilih File .JSON (iOS Files / iCloud)',
+                  AppStrings.of(context).pickJsonFile,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700),
                 ),
               ),
             ],
@@ -465,12 +480,14 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            const Expanded(
+            Expanded(
               child: Text(
-                'ATAU TEMPEL KODE JSON PRESET',
+                AppStrings.of(context).isId
+                    ? 'ATAU TEMPEL KODE JSON PRESET'
+                    : 'OR PASTE PRESET JSON CODE',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
+                style: const TextStyle(
                   color: AppTheme.textSecondary,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
@@ -487,9 +504,11 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
                   _jsonPasteController.text = data!.text!;
                 }
               },
-              child: const Text(
-                'Tempel dari Clipboard',
-                style: TextStyle(color: AppTheme.cinemaAmber, fontSize: 12),
+              child: Text(
+                AppStrings.of(context).isId
+                    ? 'Tempel dari Clipboard'
+                    : 'Paste from Clipboard',
+                style: const TextStyle(color: AppTheme.cinemaAmber, fontSize: 12),
               ),
             ),
           ],
@@ -520,9 +539,9 @@ class _PresetLibraryIoSheetState extends ConsumerState<PresetLibraryIoSheet> {
         CupertinoButton(
           color: AppTheme.backgroundBlack,
           onPressed: _isBusy ? null : _handleImportFromText,
-          child: const Text(
-            'Impor & Terapkan Kode JSON',
-            style: TextStyle(
+          child: Text(
+            AppStrings.of(context).importApplyJson,
+            style: const TextStyle(
               color: AppTheme.cinemaAmber,
               fontSize: 13,
               fontWeight: FontWeight.w700,

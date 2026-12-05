@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/l10n/app_strings.dart';
 import '../../domain/entities/film_look.dart';
 import '../providers/cinema_camera_provider.dart';
 import '../providers/cinema_camera_state.dart';
@@ -75,9 +76,12 @@ class FilmLookSection extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           tone.isLutTone
-                              ? 'LUT 3D asli dipakai saat simpan. Pratinjau '
-                                  'memakai pendekatan matriks warna.'
-                              : 'Efek berikut dirender ke foto & video.',
+                              ? (AppStrings.of(context).isId
+                                  ? 'LUT 3D asli dipakai saat simpan. Pratinjau memakai pendekatan matriks warna.'
+                                  : 'Native 3D LUT is used on capture. Live fallback uses color matrix preview.')
+                              : (AppStrings.of(context).isId
+                                  ? 'Efek berikut dirender ke foto & video.'
+                                  : 'These optical effects render into photos & video.'),
                           style: const TextStyle(
                             color: Colors.white54,
                             fontSize: 11,
@@ -100,9 +104,9 @@ class FilmLookSection extends StatelessWidget {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                     onPressed: () => _importLut(context),
-                    child: const Text(
-                      'IMPOR .CUBE',
-                      style: TextStyle(
+                    child: Text(
+                      AppStrings.of(context).importCube,
+                      style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                       ),
@@ -116,14 +120,18 @@ class FilmLookSection extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   dense: true,
                   activeThumbColor: Colors.amber,
-                  title: const Text(
-                    'Efek Bawaan Film Stock',
-                    style: TextStyle(color: Colors.white, fontSize: 13),
+                  title: Text(
+                    AppStrings.of(context).stockEffects,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
                   ),
                   subtitle: Text(
                     look.useStockEffects
-                        ? 'Aktif: memakai halation, bloom & grain asli milik ${tone.name}.'
-                        : 'Manual: halation, bloom & grain mengikuti slider di bawah.',
+                        ? (AppStrings.of(context).isId
+                            ? 'Aktif: memakai halation, bloom & grain asli milik ${tone.name}.'
+                            : 'Active: authentic halation, bloom & grain from ${tone.name}.')
+                        : (AppStrings.of(context).isId
+                            ? 'Manual: halation, bloom & grain mengikuti slider di bawah.'
+                            : 'Manual: halation, bloom & grain follow sliders below.'),
                     style: const TextStyle(color: Colors.white54, fontSize: 11),
                   ),
                   value: look.useStockEffects,
@@ -133,12 +141,12 @@ class FilmLookSection extends StatelessWidget {
                 const SizedBox(height: 4),
               ],
               _FilmSlider(
-                label: 'DEEP SHADOW (CHIAROSCURO)',
+                label: AppStrings.of(context).deepShadow,
                 value: look.shadowDepth,
                 onChanged: (value) => apply(look.copyWith(shadowDepth: value)),
               ),
               _FilmSlider(
-                label: 'KETAJAMAN OPTIK (ACUTANCE)',
+                label: AppStrings.of(context).acutance,
                 value: look.acutance,
                 onChanged: (value) => apply(look.copyWith(acutance: value)),
               ),
@@ -203,14 +211,13 @@ class FilmLookSection extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 activeThumbColor: Colors.amber,
-                title: const Text(
-                  'Process Zero RAW (Bypass Smart HDR)',
-                  style: TextStyle(color: Colors.white, fontSize: 13),
+                title: Text(
+                  AppStrings.of(context).processZero,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
                 ),
-                subtitle: const Text(
-                  'Foto diambil langsung dari sensor RAW tanpa angkat bayangan '
-                  'Smart HDR Apple — shadow hitam pekat & organik ala kamera pro.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                subtitle: Text(
+                  AppStrings.of(context).processZeroSub,
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 value: state.processZeroEnabled,
                 onChanged: (value) {
@@ -222,14 +229,13 @@ class FilmLookSection extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 activeThumbColor: Colors.amber,
-                title: const Text(
-                  'Highlight Metering (Chiaroscuro)',
-                  style: TextStyle(color: Colors.white, fontSize: 13),
+                title: Text(
+                  AppStrings.of(context).hlMetering,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
                 ),
-                subtitle: const Text(
-                  'Mengukur cahaya dari area terang (-0.9 EV + Deep Shadow) '
-                  'supaya sorotan matahari tajam & bayangan jatuh hitam pekat.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                subtitle: Text(
+                  AppStrings.of(context).hlMeteringSub,
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 value: state.highlightMeteringEnabled,
                 onChanged: (value) {
@@ -241,14 +247,13 @@ class FilmLookSection extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 activeThumbColor: Colors.amber,
-                title: const Text(
-                  'True 2.39:1 Crop (Tanpa Bar Hitam)',
-                  style: TextStyle(color: Colors.white, fontSize: 13),
+                title: Text(
+                  AppStrings.of(context).trueCrop,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
                 ),
-                subtitle: const Text(
-                  'Saat mode Anamorphic aktif, hasil foto & video benar-benar '
-                  'di-crop 2.39:1 sinema tanpa bar hitam atas-bawah.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                subtitle: Text(
+                  AppStrings.of(context).trueCropSub,
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 value: state.anamorphicCrop,
                 onChanged: state.isRecordingVideo
@@ -265,10 +270,10 @@ class FilmLookSection extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        const Expanded(
+                        Expanded(
                           child: Text(
-                            'DESQUEEZE LENSA ANAMORPHIC',
-                            style: TextStyle(
+                            AppStrings.of(context).desqueeze,
+                            style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
@@ -281,7 +286,7 @@ class FilmLookSection extends StatelessWidget {
                             padding: const EdgeInsets.only(left: 6),
                             child: ChoiceChip(
                               label: Text(
-                                factor == 1.0 ? 'OFF' : '${factor}×',
+                                factor == 1.0 ? AppStrings.of(context).off : '${factor}×',
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w700,
@@ -291,7 +296,7 @@ class FilmLookSection extends StatelessWidget {
                                   (state.anamorphicDesqueeze - factor).abs() <
                                       0.02,
                               selectedColor: Colors.amber,
-                              backgroundColor: const Color(0xFF28282E),
+                              backgroundColor: AppTheme.cardDark,
                               labelStyle: TextStyle(
                                 color: (state.anamorphicDesqueeze - factor)
                                             .abs() <
@@ -314,8 +319,9 @@ class FilmLookSection extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       state.anamorphicDesqueeze > 1.02
-                          ? '⚠ Aktif (${state.anamorphicDesqueeze}×) — khusus lensa fisik clip-on Anamorphic. Matikan (OFF) untuk lensa iPhone biasa agar foto tidak tertarik.'
-                          : 'Khusus lensa fisik clip-on Anamorphic (Moment/Sandmarc). Biarkan OFF untuk lensa iPhone biasa.',
+                          ? AppStrings.of(context)
+                              .anamorphicHintActive(state.anamorphicDesqueeze)
+                          : AppStrings.of(context).anamorphicHintIdle,
                       style: TextStyle(
                         color: state.anamorphicDesqueeze > 1.02
                             ? Colors.amber
@@ -331,14 +337,13 @@ class FilmLookSection extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 activeThumbColor: Colors.amber,
-                title: const Text(
-                  'Sertakan look di ProRes',
-                  style: TextStyle(color: Colors.white, fontSize: 14),
+                title: Text(
+                  AppStrings.of(context).proResBakeTitle,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
                 ),
-                subtitle: const Text(
-                  'Master ProRes 422 direkam ulang dengan tone + efek dibakar. '
-                  'Nonaktif = master tetap flat untuk grading manual.',
-                  style: TextStyle(color: Colors.white54, fontSize: 11),
+                subtitle: Text(
+                  AppStrings.of(context).proResBakeSub,
+                  style: const TextStyle(color: Colors.white54, fontSize: 11),
                 ),
                 value: state.bakeLookIntoProRes,
                 onChanged: state.proResEnabled
@@ -348,12 +353,11 @@ class FilmLookSection extends StatelessWidget {
                       }
                     : null,
               ),
-              const Padding(
-                padding: EdgeInsets.only(bottom: 4),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  'Pratinjau menampilkan tone, grain, dan vignette. Halation & '
-                  'bloom dirender saat foto/video disimpan.',
-                  style: TextStyle(
+                  AppStrings.of(context).previewFxHint,
+                  style: const TextStyle(
                     color: Colors.white38,
                     fontSize: 10,
                     height: 1.35,
@@ -368,23 +372,23 @@ class FilmLookSection extends StatelessWidget {
   }
 
   Future<void> _importLut(BuildContext context) async {
+    final s = AppStrings.of(context);
     final messenger = ScaffoldMessenger.of(context);
     try {
       final count = await notifier.importCubeLuts();
       if (count == 0) {
         messenger.showSnackBar(
-          const SnackBar(
-              content: Text('Tidak ada LUT .cube yang bisa diimpor.')),
+          SnackBar(content: Text(s.noCubeLutsFound)),
         );
         return;
       }
       if (haptics) HapticFeedback.mediumImpact();
       messenger.showSnackBar(
-        SnackBar(content: Text('$count LUT diimpor dan langsung aktif.')),
+        SnackBar(content: Text(s.lutImportedCount(count))),
       );
     } catch (error) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Gagal mengimpor LUT: $error')),
+        SnackBar(content: Text(s.lutImportFailed(error))),
       );
     }
   }

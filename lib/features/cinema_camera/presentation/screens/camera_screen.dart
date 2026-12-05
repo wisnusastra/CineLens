@@ -40,6 +40,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   bool _isTogglingVideo = false;
   bool _orientationLocked = false;
   bool _trayVisible = true;
+  bool _tuningExpanded = true;
   bool? _wasLandscape;
 
   bool _zoomIndicatorVisible = false;
@@ -352,11 +353,13 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 _GlassMiniButton(
                   icon: Icons.grid_3x3_rounded,
                   active: state.showGrid,
+                  semanticLabel: AppStrings.of(context).grid,
                   onTap: () => _toggleGridSynced(haptics),
                 ),
                 _GlassMiniButton(
                   icon: _flashIcon(state.flashMode),
                   active: state.flashMode != FlashMode.off,
+                  semanticLabel: 'Flash / Torch',
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     _notifier.cycleFlashMode();
@@ -367,12 +370,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                       ? (state.timelapseInterval > 0
                           ? '${state.timelapseInterval.round()}s'
                           : 'TL')
-                      : (state.timerSeconds == 0
-                          ? '⏱'
-                          : '${state.timerSeconds}s'),
+                      : '${state.timerSeconds}s',
+                  icon: !state.captureMode.isVideo && state.timerSeconds == 0
+                      ? Icons.timer_outlined
+                      : null,
                   active: state.captureMode.isVideo
                       ? state.timelapseInterval > 0
                       : state.timerSeconds > 0,
+                  semanticLabel: AppStrings.of(context).photoTimer,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     if (state.captureMode.isVideo) {
@@ -385,6 +390,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 _GlassMiniButton(
                   icon: Icons.compare_rounded,
                   active: state.splitCompareEnabled,
+                  semanticLabel: AppStrings.of(context).toggleSplit,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     _notifier.toggleSplitCompare();
@@ -394,6 +400,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   label: 'WM',
                   active:
                       state.watermarkStyle != 'none' || state.watermarkDateStamp,
+                  semanticLabel: AppStrings.of(context).frameBorder,
                   onTap: () => _openWatermarkSheet(haptics),
                   onLongPress: () => _quickDisableWatermark(haptics),
                 ),
@@ -401,6 +408,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   _GlassTextChip(
                     label: '180°',
                     active: state.is180ShutterLocked,
+                    semanticLabel: AppStrings.of(context).rule180,
                     onTap: () {
                       if (haptics) HapticFeedback.selectionClick();
                       _notifier.toggle180DegreeShutter();
@@ -409,6 +417,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 _GlassMiniButton(
                   icon: Icons.visibility_off_outlined,
                   active: state.zenModeEnabled,
+                  semanticLabel: 'Zen HUD',
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     _notifier.toggleZenMode();
@@ -417,6 +426,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 _GlassTextChip(
                   label: 'HL',
                   active: state.highlightMeteringEnabled,
+                  semanticLabel: AppStrings.of(context).hlMetering,
                   onTap: () {
                     if (haptics) HapticFeedback.selectionClick();
                     _notifier.setHighlightMeteringEnabled(
@@ -1369,28 +1379,28 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                     ScaffoldMessenger.of(context)
                       ..hideCurrentSnackBar()
                       ..showSnackBar(
-                        const SnackBar(
+                        SnackBar(
                           content: Text(
-                            'Desqueeze dimatikan (1.0×) — rasio foto kembali normal.',
-                            style: TextStyle(fontSize: 12),
+                            AppStrings.of(context).desqueezeDisabled,
+                            style: const TextStyle(fontSize: 12),
                           ),
                           backgroundColor: AppTheme.cardDark,
                           behavior: SnackBarBehavior.floating,
-                          duration: Duration(milliseconds: 1800),
+                          duration: const Duration(milliseconds: 1800),
                         ),
                       );
                   },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: AppTheme.cinemaRed.withValues(alpha: 0.85),
+                color: AppTheme.cinemaRed.withValues(alpha: 0.88),
                 borderRadius: BorderRadius.circular(5),
               ),
               child: Text(
                 'DESQ ${state.anamorphicDesqueeze.toStringAsFixed(2)}× ✕',
                 style: AppTheme.monoStyle(
                   color: Colors.white,
-                  fontSize: 8.5,
+                  fontSize: 9.0,
                   fontWeight: FontWeight.w900,
                 ),
               ),
@@ -1398,20 +1408,20 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           ),
         ...chips.map(
           (label) => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.56),
+              color: AppTheme.scrimHud,
               borderRadius: BorderRadius.circular(5),
               border: Border.all(
-                color: AppTheme.cinemaAmber.withValues(alpha: 0.55),
-                width: 0.7,
+                color: AppTheme.cinemaAmber.withValues(alpha: 0.62),
+                width: 0.8,
               ),
             ),
             child: Text(
               label,
               style: AppTheme.monoStyle(
                 color: AppTheme.cinemaAmber,
-                fontSize: 8.5,
+                fontSize: 9.0,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -1564,13 +1574,13 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       _flashZoomIndicator();
     }
     if (res != null && res.startsWith('wider_locked:')) {
-      final baseMm = res.split(':').last;
+      final baseMm = int.tryParse(res.split(':').last) ?? 24;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             content: Text(
-              'Merekam aktif dari ${baseMm}mm — zoom lancar ke atas. Mulai di 13mm (0.5×) untuk jangkauan penuh.',
+              AppStrings.of(context).recordingZoomRange(baseMm),
               style: const TextStyle(fontSize: 12),
             ),
             backgroundColor: AppTheme.cardDark,
@@ -1591,27 +1601,33 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         _GlassMiniButton(
           icon: Icons.grid_3x3_rounded,
           active: state.showGrid,
+          semanticLabel: AppStrings.of(context).grid,
           onTap: () => _toggleGridSynced(haptics),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 2),
         _GlassMiniButton(
           icon: _flashIcon(state.flashMode),
           active: state.flashMode != FlashMode.off,
+          semanticLabel: 'Flash / Torch',
           onTap: () {
             if (haptics) HapticFeedback.selectionClick();
             _notifier.cycleFlashMode();
           },
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 2),
         _GlassTextChip(
           label: state.captureMode.isVideo
               ? (state.timelapseInterval > 0
                   ? '${state.timelapseInterval.round()}s'
                   : 'TL')
-              : (state.timerSeconds == 0 ? '⏱' : '${state.timerSeconds}s'),
+              : '${state.timerSeconds}s',
+          icon: !state.captureMode.isVideo && state.timerSeconds == 0
+              ? Icons.timer_outlined
+              : null,
           active: state.captureMode.isVideo
               ? state.timelapseInterval > 0
               : state.timerSeconds > 0,
+          semanticLabel: AppStrings.of(context).photoTimer,
           onTap: () {
             if (haptics) HapticFeedback.selectionClick();
             if (state.captureMode.isVideo) {
@@ -1621,7 +1637,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             }
           },
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 4),
         // Center: Physical Optical Focal-Length Pills (13 · 24 · 35 · 48 · 77mm)
         Expanded(
           child: showLenses
@@ -1631,15 +1647,17 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(2.5),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.56),
+                        color: AppTheme.scrimHud,
                         borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: Colors.white12, width: 0.8),
+                        border:
+                            Border.all(color: AppTheme.borderSubtle, width: 1.0),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (var i = 0; i < state.backLenses.length; i++)
                             GestureDetector(
+                              behavior: HitTestBehavior.opaque,
                               onTap: () => _onTapBackLens(i, state, haptics),
                               onLongPress: state.zoomRampSpeed > 0.2
                                   ? () => _onTapBackLens(
@@ -1650,11 +1668,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                                       )
                                   : null,
                               child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 140),
+                                duration: AppTheme.effectiveDuration(
+                                  context,
+                                  AppTheme.animFast,
+                                ),
                                 padding: EdgeInsets.symmetric(
                                   horizontal:
                                       state.activeBackLensIndex == i ? 7 : 6,
-                                  vertical: 4,
+                                  vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
                                   color: state.activeBackLensIndex == i
@@ -1669,7 +1690,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                                   style: AppTheme.monoStyle(
                                     color: state.activeBackLensIndex == i
                                         ? Colors.black
-                                        : Colors.white70,
+                                        : AppTheme.textDim,
                                     fontSize: 9.5,
                                     fontWeight: FontWeight.w800,
                                   ),
@@ -1683,27 +1704,30 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 )
               : const SizedBox.shrink(),
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 4),
         // Right: Split LUT + Watermark (Photo & Video) + Zen Mode
         _GlassMiniButton(
           icon: Icons.compare_rounded,
           active: state.splitCompareEnabled,
+          semanticLabel: AppStrings.of(context).toggleSplit,
           onTap: () {
             if (haptics) HapticFeedback.selectionClick();
             _notifier.toggleSplitCompare();
           },
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 2),
         _GlassTextChip(
           label: 'WM',
           active: state.watermarkStyle != 'none' || state.watermarkDateStamp,
+          semanticLabel: AppStrings.of(context).frameBorder,
           onTap: () => _openWatermarkSheet(haptics),
           onLongPress: () => _quickDisableWatermark(haptics),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 2),
         _GlassMiniButton(
           icon: Icons.visibility_off_outlined,
           active: state.zenModeEnabled,
+          semanticLabel: 'Zen HUD',
           onTap: () {
             if (haptics) HapticFeedback.selectionClick();
             _notifier.toggleZenMode();
@@ -1760,13 +1784,92 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   onDeleteCustomTone: _confirmDeleteTone,
                   compact: isLandscape,
                 ),
-                const SizedBox(height: 5),
-                _buildRecipeRow(state, haptics),
-                const SizedBox(height: 3),
-                _buildMixSlider(state, s),
+                AnimatedSize(
+                  duration:
+                      AppTheme.effectiveDuration(context, AppTheme.animNormal),
+                  curve: Curves.easeOutCubic,
+                  child: (!isLandscape && !_tuningExpanded)
+                      ? const SizedBox.shrink()
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(height: 5),
+                            _buildRecipeRow(state, haptics),
+                            const SizedBox(height: 3),
+                            _buildMixSlider(state, s),
+                          ],
+                        ),
+                ),
               ],
               const SizedBox(height: 4),
-              _buildModeSelector(state, s, haptics),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Center(child: _buildModeSelector(state, s, haptics)),
+                    if (!isLandscape && showTray)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Semantics(
+                          button: true,
+                          toggled: _tuningExpanded,
+                          label: s.tuningDeckLabel,
+                          child: _TactilePress(
+                            onTap: () {
+                              if (haptics) HapticFeedback.selectionClick();
+                              setState(() => _tuningExpanded = !_tuningExpanded);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: _tuningExpanded
+                                    ? AppTheme.cinemaAmber.withValues(alpha: 0.14)
+                                    : AppTheme.cardDark,
+                                borderRadius:
+                                    BorderRadius.circular(AppTheme.radiusMd),
+                                border: Border.all(
+                                  color: _tuningExpanded
+                                      ? AppTheme.cinemaAmber.withValues(alpha: 0.55)
+                                      : AppTheme.borderSubtle,
+                                  width: 0.9,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${s.mix} ${(state.intensity * 100).round()}%',
+                                    style: AppTheme.monoStyle(
+                                      color: _tuningExpanded
+                                          ? AppTheme.cinemaAmber
+                                          : AppTheme.textDim,
+                                      fontSize: 9.0,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Icon(
+                                    _tuningExpanded
+                                        ? Icons.keyboard_arrow_down_rounded
+                                        : Icons.keyboard_arrow_up_rounded,
+                                    size: 13,
+                                    color: _tuningExpanded
+                                        ? AppTheme.cinemaAmber
+                                        : AppTheme.textDim,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
               const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 22),
@@ -1915,6 +2018,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                         ? Icons.play_arrow_rounded
                         : Icons.pause_rounded,
                     active: state.isRecordingPaused,
+                    semanticLabel: state.isRecordingPaused
+                        ? (AppStrings.of(context).isId ? 'Lanjutkan Rekam' : 'Resume Recording')
+                        : (AppStrings.of(context).isId ? 'Jeda Rekam' : 'Pause Recording'),
                     onTap: () {
                       if (haptics) HapticFeedback.mediumImpact();
                       _notifier.togglePauseVideoRecording();
@@ -2023,6 +2129,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
               _CircleControl(
                 icon: Icons.cameraswitch_rounded,
                 active: false,
+                semanticLabel: AppStrings.of(context).isId
+                    ? 'Ganti Kamera Depan/Belakang'
+                    : 'Flip Camera',
                 onTap: state.isRecordingVideo ? null : _switchCamera,
               ),
             ],
@@ -2047,36 +2156,47 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
             state.isProcessingVideo);
     final innerIdle = size - 16;
     final innerRec = size * 0.35;
+    final dur = AppTheme.effectiveDuration(context, AppTheme.animNormal);
+    final shutterSemantic = isVideo
+        ? (state.isRecordingVideo
+            ? (AppStrings.of(context).isId ? 'Hentikan Rekam Video' : 'Stop Video Recording')
+            : (AppStrings.of(context).isId ? 'Mulai Rekam Video' : 'Start Video Recording'))
+        : (AppStrings.of(context).isId ? 'Ambil Foto' : 'Take Photo');
 
-    return _TactilePress(
+    return Semantics(
+      button: true,
       enabled: !isBusy,
-      onTap: isBusy
-          ? null
-          : () => isVideo
-              ? _handleVideoToggle(haptics)
-              : _triggerPhotoWithTimer(haptics),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: isVideo ? AppTheme.cinemaRed : Colors.white,
-            width: 3.2,
-          ),
-        ),
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            width: state.isRecordingVideo ? innerRec : innerIdle,
-            height: state.isRecordingVideo ? innerRec : innerIdle,
-            decoration: BoxDecoration(
+      label: shutterSemantic,
+      child: _TactilePress(
+        enabled: !isBusy,
+        onTap: isBusy
+            ? null
+            : () => isVideo
+                ? _handleVideoToggle(haptics)
+                : _triggerPhotoWithTimer(haptics),
+        child: AnimatedContainer(
+          duration: dur,
+          curve: Curves.easeOutCubic,
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(
               color: isVideo ? AppTheme.cinemaRed : Colors.white,
-              borderRadius: BorderRadius.circular(
-                state.isRecordingVideo ? 6 : innerIdle / 2,
+              width: 3.2,
+            ),
+          ),
+          child: Center(
+            child: AnimatedContainer(
+              duration: dur,
+              curve: Curves.easeOutCubic,
+              width: state.isRecordingVideo ? innerRec : innerIdle,
+              height: state.isRecordingVideo ? innerRec : innerIdle,
+              decoration: BoxDecoration(
+                color: isVideo ? AppTheme.cinemaRed : Colors.white,
+                borderRadius: BorderRadius.circular(
+                  state.isRecordingVideo ? 6 : innerIdle / 2,
+                ),
               ),
             ),
           ),
@@ -2368,14 +2488,14 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Watermark Frame dimatikan.',
-            style: TextStyle(fontSize: 12),
+            AppStrings.of(context).watermarkDisabled,
+            style: const TextStyle(fontSize: 12),
           ),
           backgroundColor: AppTheme.cardDark,
           behavior: SnackBarBehavior.floating,
-          duration: Duration(milliseconds: 1400),
+          duration: const Duration(milliseconds: 1400),
         ),
       );
   }
@@ -2975,34 +3095,46 @@ class _GlassMiniButton extends StatelessWidget {
   final IconData icon;
   final bool active;
   final VoidCallback onTap;
+  final String? semanticLabel;
 
   const _GlassMiniButton({
     required this.icon,
     required this.active,
     required this.onTap,
+    this.semanticLabel,
   });
 
   @override
   Widget build(BuildContext context) {
-    return _TactilePress(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        width: 32,
-        height: 32,
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.56),
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: active ? AppTheme.cinemaAmber : Colors.white12,
-            width: 0.9,
+    return Semantics(
+      button: true,
+      toggled: active,
+      label: semanticLabel,
+      child: _TactilePress(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+          child: Center(
+            child: AnimatedContainer(
+              duration: AppTheme.effectiveDuration(context, AppTheme.animFast),
+              curve: Curves.easeOutCubic,
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: AppTheme.scrimHud,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: active ? AppTheme.cinemaAmber : AppTheme.borderSubtle,
+                  width: 1.0,
+                ),
+              ),
+              child: Icon(
+                icon,
+                size: 16,
+                color: active ? AppTheme.cinemaAmber : AppTheme.textDim,
+              ),
+            ),
           ),
-        ),
-        child: Icon(
-          icon,
-          size: 16,
-          color: active ? AppTheme.cinemaAmber : Colors.white70,
         ),
       ),
     );
@@ -3011,42 +3143,60 @@ class _GlassMiniButton extends StatelessWidget {
 
 class _GlassTextChip extends StatelessWidget {
   final String label;
+  final IconData? icon;
   final bool active;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final String? semanticLabel;
 
   const _GlassTextChip({
     required this.label,
+    this.icon,
     required this.active,
     required this.onTap,
     this.onLongPress,
+    this.semanticLabel,
   });
 
   @override
   Widget build(BuildContext context) {
-    return _TactilePress(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        decoration: BoxDecoration(
-          color: active
-              ? AppTheme.cinemaAmber
-              : Colors.black.withValues(alpha: 0.56),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: active ? AppTheme.cinemaAmber : Colors.white12,
-            width: 0.9,
-          ),
-        ),
-        child: Text(
-          label,
-          style: AppTheme.monoStyle(
-            color: active ? Colors.black : Colors.white70,
-            fontSize: 9.5,
-            fontWeight: FontWeight.w800,
+    return Semantics(
+      button: true,
+      toggled: active,
+      label: semanticLabel ?? label,
+      child: _TactilePress(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 36, minHeight: 44),
+          child: Center(
+            child: AnimatedContainer(
+              duration: AppTheme.effectiveDuration(context, AppTheme.animFast),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: active ? AppTheme.cinemaAmber : AppTheme.scrimHud,
+                borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                border: Border.all(
+                  color: active ? AppTheme.cinemaAmber : AppTheme.borderSubtle,
+                  width: 1.0,
+                ),
+              ),
+              child: icon != null
+                  ? Icon(
+                      icon,
+                      size: 14,
+                      color: active ? Colors.black : AppTheme.textDim,
+                    )
+                  : Text(
+                      label,
+                      style: AppTheme.monoStyle(
+                        color: active ? Colors.black : AppTheme.textDim,
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+            ),
           ),
         ),
       ),
@@ -3058,37 +3208,57 @@ class _CircleControl extends StatelessWidget {
   final IconData icon;
   final bool active;
   final VoidCallback? onTap;
+  final String? semanticLabel;
 
   const _CircleControl({
     required this.icon,
     required this.active,
     required this.onTap,
+    this.semanticLabel,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap == null
-          ? null
-          : () {
-              HapticFeedback.selectionClick();
-              onTap!();
-            },
-      child: Container(
-        width: 42,
-        height: 42,
-        decoration: BoxDecoration(
-          color: AppTheme.cardDark,
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: active ? AppTheme.cinemaAmber : Colors.white24,
-            width: 1.0,
+    final enabled = onTap != null;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      toggled: active,
+      label: semanticLabel,
+      child: _TactilePress(
+        enabled: enabled,
+        onTap: onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTap!();
+              },
+        child: SizedBox(
+          width: AppTheme.minTouchTarget,
+          height: AppTheme.minTouchTarget,
+          child: Center(
+            child: AnimatedOpacity(
+              duration: AppTheme.effectiveDuration(context, AppTheme.animFast),
+              opacity: enabled ? 1.0 : 0.35,
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppTheme.cardDark,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: active ? AppTheme.cinemaAmber : AppTheme.borderSubtle,
+                    width: 1.0,
+                  ),
+                ),
+                child: Icon(
+                  icon,
+                  size: 19,
+                  color: active ? AppTheme.cinemaAmber : AppTheme.textPrimary,
+                ),
+              ),
+            ),
           ),
-        ),
-        child: Icon(
-          icon,
-          size: 19,
-          color: active ? AppTheme.cinemaAmber : Colors.white,
         ),
       ),
     );
@@ -3358,7 +3528,10 @@ class _TactilePressState extends State<_TactilePress> {
       onTapCancel: () => _setPressed(false),
       child: AnimatedScale(
         scale: _pressed ? 0.92 : 1.0,
-        duration: Duration(milliseconds: _pressed ? 70 : 180),
+        duration: AppTheme.effectiveDuration(
+          context,
+          Duration(milliseconds: _pressed ? 70 : 180),
+        ),
         curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
         child: widget.child,
       ),
@@ -3450,7 +3623,9 @@ class _CameraWatermarkSheetState extends ConsumerState<_CameraWatermarkSheet> {
                           ),
                           decoration: InputDecoration(
                             isDense: true,
-                            hintText: 'Signature (mis. WISNU SASTRA)',
+                            hintText: AppStrings.of(context).isId
+                                ? 'Signature (mis. WISNU SASTRA)'
+                                : 'Signature (e.g. WISNU SASTRA)',
                             hintStyle: const TextStyle(
                               color: AppTheme.textSecondary,
                               fontSize: 11.5,
@@ -3500,20 +3675,20 @@ class _CameraWatermarkSheetState extends ConsumerState<_CameraWatermarkSheet> {
                           ScaffoldMessenger.of(context)
                             ..hideCurrentSnackBar()
                             ..showSnackBar(
-                              const SnackBar(
+                              SnackBar(
                                 content: Text(
-                                  'Signature disimpan untuk Foto & Video.',
-                                  style: TextStyle(fontSize: 12),
+                                  AppStrings.of(context).signatureSaved,
+                                  style: const TextStyle(fontSize: 12),
                                 ),
                                 backgroundColor: AppTheme.cardDark,
                                 behavior: SnackBarBehavior.floating,
-                                duration: Duration(milliseconds: 1600),
+                                duration: const Duration(milliseconds: 1600),
                               ),
                             );
                         },
-                        child: const Text(
-                          'SAVE',
-                          style: TextStyle(
+                        child: Text(
+                          AppStrings.of(context).save,
+                          style: const TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
                           ),
@@ -3536,9 +3711,9 @@ class _CameraWatermarkSheetState extends ConsumerState<_CameraWatermarkSheet> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                subtitle: const Text(
-                  "Auto-stamp 'YY MM DD + Device & EXIF untuk Foto & Video",
-                  style: TextStyle(
+                subtitle: Text(
+                  AppStrings.of(context).dateStampSub,
+                  style: const TextStyle(
                     color: AppTheme.textSecondary,
                     fontSize: 10.5,
                   ),

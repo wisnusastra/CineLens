@@ -139,7 +139,7 @@ class _GridOverlayPainter extends CustomPainter {
     // 9:16 Vertical Reels/TikTok safe frame (cyan hairline)
     final rect9x16 = fittedRect(9.0 / 16.0);
     final paint9x16 = Paint()
-      ..color = const Color(0xFF4CD9E8).withValues(alpha: 0.78)
+      ..color = AppTheme.cinemaCyan.withValues(alpha: 0.78)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.1;
     canvas.drawRect(rect9x16.deflate(0.6), paint9x16);
@@ -154,7 +154,7 @@ class _GridOverlayPainter extends CustomPainter {
         math.max(rect9x16.left + 6, 6),
         tagY,
       ),
-      const Color(0xFF4CD9E8),
+      AppTheme.cinemaCyan,
     );
   }
 

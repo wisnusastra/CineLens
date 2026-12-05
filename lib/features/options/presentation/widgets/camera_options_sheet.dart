@@ -708,7 +708,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               if (!context.mounted || added == 0) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('$added .cube LUT imported'),
+                  content: Text(s.lutImportedCount(added)),
                   backgroundColor: AppTheme.cardDark,
                   behavior: SnackBarBehavior.floating,
                 ),
@@ -717,7 +717,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
               if (!context.mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('Import .cube gagal: $error'),
+                  content: Text(s.lutImportFailed(error)),
                   backgroundColor: AppTheme.cinemaRed,
                   behavior: SnackBarBehavior.floating,
                 ),
@@ -970,8 +970,8 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
         const SizedBox(height: 4),
         Text(
           state.anamorphicDesqueeze > 1.02
-              ? '⚠ Khusus lensa fisik clip-on Anamorphic — matikan ke OFF untuk lensa iPhone biasa agar foto tidak tertarik.'
-              : 'Khusus lensa fisik clip-on Anamorphic (Moment/Sandmarc). Biarkan OFF untuk lensa iPhone normal.',
+              ? s.anamorphicHintActive(state.anamorphicDesqueeze)
+              : s.anamorphicHintIdle,
           style: TextStyle(
             color: state.anamorphicDesqueeze > 1.02
                 ? AppTheme.cinemaAmber

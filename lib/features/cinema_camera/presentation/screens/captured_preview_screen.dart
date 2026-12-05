@@ -562,7 +562,9 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen>
                 : '4K Frame saved to CineLens Gallery.'),
       );
     } catch (error) {
-      _snack('Gagal ambil frame: ${_describeError(error)}', isError: true);
+      if (!mounted) return;
+      _snack(AppStrings.of(context).grabFrameFailed(_describeError(error)),
+          isError: true);
     } finally {
       if (mounted) setState(() => _isGrabbingFrame = false);
     }

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/l10n/app_strings.dart';
 import '../../../photo_editor/data/photo_editor_repository.dart';
 import '../../data/repositories/cinema_camera_repository_impl.dart';
 import '../../domain/entities/camera_recipe.dart';
@@ -802,7 +803,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null) return;
     if (enabled && !current.proCapabilities.supportsAppleLog) {
-      _setProError('Perangkat ini belum mendukung Apple Log.');
+      _setProError(AppStrings.tSys(
+        'Apple Log is not supported on this device.',
+        'Perangkat ini belum mendukung Apple Log.',
+      ));
       return;
     }
 
@@ -819,12 +823,21 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       _syncLiveMetalIfActive(next);
 
       if (enabled && !applied) {
-        _setProError('Apple Log ditolak format aktif. Pilih 4K/30 atau 1080p.');
+        _setProError(AppStrings.tSys(
+          'Apple Log rejected by current format. Select 4K/30 or 1080p.',
+          'Apple Log ditolak format aktif. Pilih 4K/30 atau 1080p.',
+        ));
       } else {
         _clearProError();
       }
     } on PlatformException catch (error) {
-      _setProError(error.message ?? 'Apple Log tidak dapat diaktifkan.');
+      _setProError(
+        error.message ??
+            AppStrings.tSys(
+              'Unable to enable Apple Log.',
+              'Apple Log tidak dapat diaktifkan.',
+            ),
+      );
     }
   }
 
@@ -837,13 +850,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null) return;
     if (current.isRecordingVideo) {
-      _setProError('ProRes tidak bisa diubah saat merekam.');
+      _setProError(AppStrings.tSys(
+        'ProRes cannot be changed while recording.',
+        'ProRes tidak bisa diubah saat merekam.',
+      ));
       return;
     }
     if (enabled && !current.proCapabilities.supportsProRes) {
-      _setProError(
+      _setProError(AppStrings.tSys(
+        'This device does not support ProRes 422 (requires iPhone 13 Pro or newer).',
         'Perangkat ini tidak mendukung ProRes 422 (butuh iPhone 13 Pro ke atas).',
-      );
+      ));
       return;
     }
 
@@ -2673,7 +2690,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         );
         storedPath = stored.path;
       } catch (error) {
-        warning = 'Foto tidak masuk galeri CineLens: ${_describeError(error)}';
+        warning = AppStrings.tSys(
+          'Photo not added to CineLens gallery: ${_describeError(error)}',
+          'Foto tidak masuk galeri CineLens: ${_describeError(error)}',
+        );
       }
 
       // When 10-bit HEIF is enabled, native Swift (`renderGradedStill`) already
@@ -2684,8 +2704,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         try {
           await repository.saveImageToIosGallery(gradedBytes);
         } catch (error) {
-          final message =
-              'Gagal menyimpan ke Apple Photos: ${_describeError(error)}';
+          final message = AppStrings.tSys(
+            'Failed to save to Apple Photos: ${_describeError(error)}',
+            'Gagal menyimpan ke Apple Photos: ${_describeError(error)}',
+          );
           warning = warning == null ? message : '$warning · $message';
         }
       }
@@ -2870,7 +2892,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           intensity: current.intensity,
         );
       } catch (error) {
-        warning = 'Look gagal dibakar ke ProRes: ${_describeError(error)}';
+        warning = AppStrings.tSys(
+          'Failed to bake look into ProRes: ${_describeError(error)}',
+          'Look gagal dibakar ke ProRes: ${_describeError(error)}',
+        );
       }
     }
     var savedPath = finalPath;
@@ -2884,15 +2909,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       );
       savedPath = stored.path;
     } catch (error) {
-      warning = 'ProRes tidak masuk galeri CineLens: ${_describeError(error)}';
+      warning = AppStrings.tSys(
+        'ProRes not added to CineLens gallery: ${_describeError(error)}',
+        'ProRes tidak masuk galeri CineLens: ${_describeError(error)}',
+      );
     }
 
     try {
       await repository.saveVideoToGallery(savedPath);
     } catch (error) {
-      warning = warning == null
-          ? 'Tidak tersimpan ke Apple Photos: ${_describeError(error)}'
-          : '$warning · tidak tersimpan ke Apple Photos';
+      final photosFail = AppStrings.tSys(
+        'Not saved to Apple Photos: ${_describeError(error)}',
+        'Tidak tersimpan ke Apple Photos: ${_describeError(error)}',
+      );
+      warning = warning == null ? photosFail : '$warning · $photosFail';
     }
 
     _writeRecordingStopped();
@@ -2908,7 +2938,10 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         isRecordingPaused: false,
         isProcessingVideo: false,
         recordingDuration: Duration.zero,
-        videoProcessingLabel: 'Memproses video 24fps...',
+        videoProcessingLabel: AppStrings.tSys(
+          'Processing 24fps video...',
+          'Memproses video 24fps...',
+        ),
         clearVideoProcessingProgress: true,
       ),
     );

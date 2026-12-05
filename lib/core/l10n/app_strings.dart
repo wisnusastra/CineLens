@@ -17,6 +17,15 @@ class AppStrings {
     return AppStrings._(locale?.languageCode.toLowerCase() == 'id');
   }
 
+  /// System locale check for non-BuildContext layers (providers / repositories).
+  static bool get isSystemId =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode
+          .toLowerCase() ==
+      'id';
+
+  static String tSys(String enText, String idText) =>
+      isSystemId ? idText : enText;
+
   static const AppStrings en = AppStrings._(false);
   static const AppStrings id = AppStrings._(true);
 
@@ -226,4 +235,128 @@ class AppStrings {
   String get aperture => _t('DEPTH', 'BUKAAN');
   String get rackSubject => _t('SUBJECT', 'SUBJEK');
   String get rackBackground => _t('BG RACK', 'FOKUS BG');
+
+  // v3.15.0 Full Locale Consistency across HUD, Sheets, Presets & Editor
+  String get photoTimer => _t('TIMER', 'TIMER');
+  String get processing => _t('Processing...', 'Memproses...');
+  String get processing24fps => _t('Processing 24fps video...', 'Memproses video 24fps...');
+  String get watermarkDisabled => _t('Watermark frame turned off.', 'Watermark frame dimatikan.');
+  String get desqueezeDisabled =>
+      _t('Desqueeze turned off (1.0×) — normal lens ratio restored.', 'Desqueeze dimatikan (1.0×) — rasio lensa kembali normal.');
+  String get signatureSaved =>
+      _t('Signature saved for Photo & Video.', 'Signature disimpan untuk Foto & Video.');
+  String get dateStampSub => _t(
+        "Auto-stamp 'YY MM DD + Device & EXIF on Photo & Video",
+        "Auto-stamp 'YY MM DD + Device & EXIF untuk Foto & Video",
+      );
+  String recordingZoomRange(int baseMm) => isId
+      ? 'Merekam aktif dari ${baseMm}mm — zoom lancar ke atas. Mulai di 13mm (0.5×) untuk rentang penuh.'
+      : 'Recording locked on ${baseMm}mm sensor — zoom in smoothly or start on 13mm (0.5×) for full range.';
+  String get tuningDeckLabel => _t('TUNING', 'ATUR');
+
+  // LUT / Preset Import & Export
+  String get noCubeLutsFound => _t('No .cube 3D LUT files selected.', 'Tidak ada file LUT .cube yang dipilih.');
+  String lutImportedCount(int count) => isId
+      ? '$count LUT .cube diimpor & langsung aktif.'
+      : '$count .cube LUT imported & activated.';
+  String lutImportFailed(Object err) =>
+      isId ? 'Gagal mengimpor .cube: $err' : 'Failed to import .cube: $err';
+  String get proResBakeTitle => _t('Bake Look into ProRes', 'Sertakan Look di ProRes');
+  String get proResBakeSub => _t(
+        'ProRes 422 master is re-encoded with tone & FX baked. Off keeps flat master for manual grading.',
+        'Master ProRes 422 direkam dengan tone + efek dibakar. Nonaktif menjaga master tetap flat.',
+      );
+  String get previewFxHint => _t(
+        'Live preview renders tone, grain & vignette. Halation & bloom render into final captures.',
+        'Pratinjau menampilkan tone, grain, dan vignette. Halation & bloom dirender penuh saat simpan.',
+      );
+  String get anamorphicHintIdle => _t(
+        'Only for clip-on Anamorphic lenses (Moment/Sandmarc). Keep OFF for regular iPhone lenses.',
+        'Khusus lensa fisik clip-on Anamorphic (Moment/Sandmarc). Biarkan OFF untuk lensa iPhone normal.',
+      );
+  String anamorphicHintActive(double factor) => isId
+      ? '⚠ Aktif (${factor}×) — khusus lensa fisik clip-on Anamorphic. Matikan ke OFF untuk lensa iPhone biasa.'
+      : '⚠ Active (${factor}×) — clip-on Anamorphic lenses only. Switch OFF for standard iPhone lenses.';
+  String get noCustomPresetsYet => _t(
+        'No custom presets yet.\nCreate one via "+ CUSTOM" or share the active tone:',
+        'Belum ada preset kustom.\nBuat lewat "+ KUSTOM" atau bagikan tone yang aktif:',
+      );
+  String shareActiveTone(String name) =>
+      isId ? 'Bagikan Tone Aktif ($name)' : 'Share Active Tone ($name)';
+  String get copyJson => _t('Copy JSON', 'Salin JSON');
+  String get pickJsonFile => _t('Choose .JSON File (Files / iCloud)', 'Pilih File .JSON (Files / iCloud)');
+  String get importApplyJson => _t('Import & Apply JSON', 'Impor & Terapkan JSON');
+  String get customPresetCreatedPackaged => _t(
+        'All custom presets packaged into .json.',
+        'Semua preset kustom berhasil dikemas ke .json.',
+      );
+  String jsonSharedReady(String name) =>
+      isId ? 'File "$name.json" siap dibagikan.' : 'File "$name.json" ready to share.';
+  String jsonCopied(String name) =>
+      isId ? 'JSON "$name" disalin ke Clipboard.' : 'Copied "$name" JSON to Clipboard.';
+  String presetsImportedApplied(int count) => isId
+      ? '$count preset sinematik berhasil diimpor & diterapkan!'
+      : '$count cinematic presets imported & applied!';
+  String get pasteJsonFirst => _t(
+        'Paste preset JSON code first.',
+        'Tempelkan kode JSON preset terlebih dahulu.',
+      );
+  String exportPresetFailed(Object e) =>
+      isId ? 'Gagal mengekspor preset: $e' : 'Failed to export preset: $e';
+  String importJsonFailed(Object e) =>
+      isId ? 'Gagal mengimpor file JSON: $e' : 'Failed to import JSON file: $e';
+  String processJsonFailed(Object e) =>
+      isId ? 'Gagal memproses JSON: $e' : 'Failed to parse JSON: $e';
+
+  // Custom Tone Editor
+  String get customToneTitle => _t('CUSTOM TONE STUDIO', 'STUDIO TONE KUSTOM');
+  String get customToneNameHint => _t('Tone Name (e.g. TOKYO NIGHT)', 'Nama Tone (mis. TOKYO NIGHT)');
+  String get saveTonePreset => _t('Save Tone Preset', 'Simpan Preset Tone');
+
+  // Photo / Video Editor
+  String autoToneFailed(String msg) =>
+      isId ? 'Auto Tone gagal: $msg' : 'Auto Tone failed: $msg';
+  String get copiedSavedSettings => _t('Saved edit settings copied.', 'Setelan edit tersimpan disalin.');
+  String get copiedSettingsMsg => _t('Edit settings copied.', 'Setelan edit disalin.');
+  String get noCopiedSettingsMsg => _t('No copied edit settings yet.', 'Belum ada setelan edit disalin.');
+  String get pastedSettingsMsg => _t('Edit settings pasted.', 'Setelan edit ditempel.');
+  String renderFailedOrCancelled(bool cancelled, String msg) => cancelled
+      ? _t('Video render cancelled.', 'Render video dibatalkan.')
+      : (isId ? 'Ekspor gagal: $msg' : 'Export failed: $msg');
+  String get mediaOpenFailed => _t('Unable to open media.', 'Media tidak dapat dibuka.');
+  String previewRenderFailed(String err) =>
+      isId ? 'Pratinjau gagal: $err' : 'Preview failed: $err';
+  String grabFrameFailed(String err) =>
+      isId ? 'Gagal ambil frame: $err' : 'Failed to grab frame: $err';
+  String get sliderDoubleTapHint =>
+      _t('Double-tap a slider name to reset', 'Ketuk 2× nama slider untuk reset cepat');
+  String get curveEditHint => _t(
+        'Tap curve to add · drag to shape · double-tap point to remove',
+        'Ketuk garis untuk tambah · geser untuk bentuk · ketuk 2× titik untuk hapus',
+      );
+  String get wheelTintHint => _t(
+        'Drag inside wheel to tint · double-tap wheel to reset',
+        'Geser lingkaran untuk tint warna · ketuk 2× roda untuk reset',
+      );
+  String bakedToneWarning(String toneName) => isId
+      ? 'Tone $toneName sudah menempel di file ini. Pilih Standard bila tidak ingin menumpuk dua tone.'
+      : 'Tone $toneName is already baked into this file. Keep Standard to avoid stacking two tones.';
+  String get stockFilmFxHint => _t(
+        'Authentic grain, halation, bloom & vignette from the tone. Turn off for manual tuning.',
+        'Grain, halation, bloom, dan vignette asli dari tone. Matikan untuk mengatur manual.',
+      );
+  String get manualFilmFxSection => _t('MANUAL FILM EFFECTS', 'EFEK FILM MANUAL');
+  String get blurFocusPointHint => _t(
+        'Tap or drag yellow marker on photo to move focus center.',
+        'Ketuk / geser titik kuning di foto untuk pindah area fokus.',
+      );
+  String get maskBrushDragHint => _t(
+        'Drag control handles directly on the photo after choosing a mask.',
+        'Geser titik kontrol langsung di atas foto setelah memilih mask.',
+      );
+  String get opticalLensSection => _t('OPTICAL LENS', 'OPTIK LENSA');
+  String get removeLensVignette => _t('Remove Lens Vignette', 'Hapus Vignette Lensa');
+  String renderingVideoPercent(int pct) =>
+      isId ? 'Merender video... $pct%' : 'Rendering video... $pct%';
+  String get saveEditPresetTitle => _t('Save Edit Preset', 'Simpan Preset Edit');
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/l10n/app_strings.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../domain/services/color_matrix_builder.dart';
 import '../providers/cinema_camera_provider.dart';
@@ -112,9 +113,9 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'CUSTOM TONE STUDIO',
-                  style: TextStyle(
+                Text(
+                  AppStrings.of(context).customToneTitle,
+                  style: const TextStyle(
                     color: AppTheme.cinemaAmber,
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -129,10 +130,10 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
                         .updateLiveCustomDraft(null);
                     Navigator.of(context).pop();
                   },
-                  child: const Text(
-                    'Batal',
-                    style:
-                        TextStyle(color: AppTheme.textSecondary, fontSize: 14),
+                  child: Text(
+                    AppStrings.of(context).cancel,
+                    style: const TextStyle(
+                        color: AppTheme.textSecondary, fontSize: 14),
                   ),
                 ),
               ],
@@ -144,7 +145,7 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
                   flex: 3,
                   child: CupertinoTextField(
                     controller: _nameController,
-                    placeholder: 'Nama Tone (mis. TOKYO NIGHT)',
+                    placeholder: AppStrings.of(context).customToneNameHint,
                     placeholderStyle: const TextStyle(
                       color: AppTheme.textSecondary,
                       fontSize: 13,
@@ -272,10 +273,10 @@ class _CustomToneEditorSheetState extends ConsumerState<CustomToneEditorSheet> {
                   flex: 2,
                   child: CupertinoButton.filled(
                     onPressed: _savePreset,
-                    child: const Text(
-                      'Simpan Preset Tone',
-                      style:
-                          TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    child: Text(
+                      AppStrings.of(context).saveTonePreset,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 14),
                     ),
                   ),
                 ),

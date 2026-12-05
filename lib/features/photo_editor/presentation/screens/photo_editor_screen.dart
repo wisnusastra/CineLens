@@ -917,11 +917,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         ),
         immediateUndo: true,
       );
-      _toast('Auto Tone diterapkan.');
+      _toast(AppStrings.of(context).isId
+          ? 'Auto Tone diterapkan.'
+          : 'Auto Tone applied.');
     } catch (error) {
       if (!mounted) return;
       setState(() => _autoToning = false);
-      _toast('Auto Tone gagal: ${_describe(error)}');
+      _toast(AppStrings.of(context).autoToneFailed(_describe(error)));
     }
   }
 
@@ -933,9 +935,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   }
 
   void _copySettings() {
+    final s = AppStrings.of(context);
     if (_previewIsNeutral && _orphanBakedMemory != null) {
       EditClipboardStore.copy(_orphanBakedMemory!.toCopiedSettings());
-      _toast('Setelan edit tersimpan disalin (Copy Settings).');
+      _toast(s.copiedSavedSettings);
       return;
     }
     EditClipboardStore.copy(
@@ -947,13 +950,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         film: _film,
       ),
     );
-    _toast('Setelan edit disalin (Copy Settings).');
+    _toast(s.copiedSettingsMsg);
   }
 
   void _pasteSettings() {
+    final s = AppStrings.of(context);
     final copied = EditClipboardStore.clipboard;
     if (copied == null) {
-      _toast('Belum ada setelan edit yang disalin.');
+      _toast(s.noCopiedSettingsMsg);
       return;
     }
     _captureUndoPoint(immediate: true);
@@ -967,7 +971,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     });
     _syncSignatureController();
     _scheduleRender(recordUndo: false);
-    _toast('Setelan edit ditempel (Paste Settings).');
+    _toast(s.pastedSettingsMsg);
   }
 
   Future<void> _promptSavePreset() async {
@@ -1244,7 +1248,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         _exporting = false;
         _exportCancelled = false;
       });
-      _toast(wasCancelled ? 'Render video dibatalkan.' : 'Ekspor gagal: $message');
+      _toast(AppStrings.of(context)
+          .renderFailedOrCancelled(wasCancelled, message));
     }
   }
 
@@ -1503,7 +1508,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                _error ?? 'Media tidak dapat dibuka.',
+                _error ?? AppStrings.of(context).mediaOpenFailed,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: AppTheme.textSecondary,
@@ -1512,7 +1517,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               ),
               const SizedBox(height: 16),
               EditorPrimaryButton(
-                label: 'Coba lagi',
+                label: AppStrings.of(context).retry,
                 onPressed: () {
                   setState(() {
                     _loading = true;
@@ -1535,7 +1540,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Text(
-              'Pratinjau gagal: $_renderError',
+              AppStrings.of(context).previewRenderFailed(_renderError!),
               style: const TextStyle(color: Colors.orangeAccent, fontSize: 10),
             ),
           ),
@@ -2116,10 +2121,10 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            const Expanded(
+            Expanded(
               child: Text(
-                'Ketuk 2× nama slider untuk reset cepat',
-                style: TextStyle(color: Colors.white38, fontSize: 10),
+                AppStrings.of(context).sliderDoubleTapHint,
+                style: const TextStyle(color: Colors.white38, fontSize: 10),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -2259,11 +2264,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
             ),
           ),
         ),
-        const Padding(
-          padding: EdgeInsets.only(bottom: 6),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
           child: Text(
-            'Ketuk garis untuk tambah · geser untuk bentuk · ketuk 2× titik untuk hapus',
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 9),
+            AppStrings.of(context).curveEditHint,
+            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 9),
           ),
         ),
       ],
@@ -2844,9 +2849,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                       ),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Geser lingkaran untuk tint warna · ketuk 2× roda untuk reset.',
-                      style: TextStyle(color: Colors.white38, fontSize: 10),
+                    Text(
+                      AppStrings.of(context).wheelTintHint,
+                      style: const TextStyle(color: Colors.white38, fontSize: 10),
                     ),
                     const SizedBox(height: 6),
                     TextButton(
@@ -2856,8 +2861,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       onPressed: () => updateWheel(ColorWheelGrade.neutral),
-                      child: const Text(
-                        'Reset Wheel Ini',
+                      child: Text(
+                        AppStrings.of(context).isId ? 'Reset Wheel Ini' : 'Reset This Wheel',
                         style: TextStyle(
                           color: AppTheme.textSecondary,
                           fontSize: 10,
@@ -3066,8 +3071,8 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                 ),
               ),
               child: Text(
-                'Tone ${widget.args.bakedToneName} sudah menempel di file ini. '
-                'Pilih Standard kalau tidak mau menumpuk dua tone.',
+                AppStrings.of(context)
+                    .bakedToneWarning(widget.args.bakedToneName ?? ''),
                 style: const TextStyle(
                   color: AppTheme.textSecondary,
                   fontSize: 10,
@@ -3093,9 +3098,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           },
         ),
         const SizedBox(height: 4),
-        _sectionLabel('INTENSITAS TONE'),
+        _sectionLabel(
+          AppStrings.of(context).isId ? 'INTENSITAS TONE' : 'TONE INTENSITY',
+        ),
         EditSlider(
-          label: tone.isLutTone ? 'Mix LUT' : 'Intensitas',
+          label: tone.isLutTone
+              ? (AppStrings.of(context).isId ? 'Mix LUT' : 'LUT Mix')
+              : (AppStrings.of(context).isId ? 'Intensitas' : 'Intensity'),
           value: _toneIntensity,
           min: 0,
           max: 1,
@@ -3112,13 +3121,13 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           dense: true,
           activeTrackColor: AppTheme.cinemaAmber.withValues(alpha: 0.5),
           activeThumbColor: AppTheme.cinemaAmber,
-          title: const Text(
-            'Efek bawaan stok',
-            style: TextStyle(color: AppTheme.textPrimary, fontSize: 12),
+          title: Text(
+            AppStrings.of(context).stockEffects,
+            style: const TextStyle(color: AppTheme.textPrimary, fontSize: 12),
           ),
-          subtitle: const Text(
-            'Grain, halation, bloom, dan vignette asli dari tone. Matikan untuk mengatur manual.',
-            style: TextStyle(color: AppTheme.textSecondary, fontSize: 10),
+          subtitle: Text(
+            AppStrings.of(context).stockFilmFxHint,
+            style: const TextStyle(color: AppTheme.textSecondary, fontSize: 10),
           ),
           onChanged: tone.isLutTone
               ? null
@@ -3129,7 +3138,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                 },
         ),
         if (manualEffects) ...[
-          _sectionLabel('EFEK FILM MANUAL'),
+          _sectionLabel(AppStrings.of(context).manualFilmFxSection),
           EditSlider(
             label: 'Grain',
             value: _film.grain,
@@ -3376,11 +3385,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           ],
         ),
       ),
-      const Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
         child: Text(
-          'Ketuk / geser titik kuning di foto untuk pindah area fokus.',
-          style: TextStyle(color: Colors.white38, fontSize: 10),
+          AppStrings.of(context).blurFocusPointHint,
+          style: const TextStyle(color: Colors.white38, fontSize: 10),
         ),
       ),
       EditSlider(
@@ -3537,12 +3546,11 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
           ),
         ),
         if (_edit.masks.isEmpty)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(16, 18, 16, 8),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
             child: Text(
-              'Tambah Gradien Linear (misal gelapkan langit) atau Gradien Radial '
-              '(misal sorot subjek), lalu geser titik kontrol langsung di atas foto.',
-              style: TextStyle(
+              AppStrings.of(context).maskBrushDragHint,
+              style: const TextStyle(
                 color: AppTheme.textSecondary,
                 fontSize: 11,
                 height: 1.4,
@@ -3846,7 +3854,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         format: EditValueFormat.signed,
         onChanged: (v) => _update(_edit.copyWith(horizontalPerspective: v)),
       ),
-      _sectionLabel('OPTIK LENSA'),
+      _sectionLabel(AppStrings.of(context).opticalLensSection),
       EditSlider(
         label: 'Lens Distortion',
         value: _edit.lensDistortion,
@@ -3854,7 +3862,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
         onChanged: (v) => _update(_edit.copyWith(lensDistortion: v)),
       ),
       EditSlider(
-        label: 'Hapus Vignette Lensa',
+        label: AppStrings.of(context).removeLensVignette,
         value: _edit.opticsVignette,
         min: 0,
         max: 1,
@@ -3982,7 +3990,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                     Text(
                       _isVideo
                           ? (pct != null
-                              ? 'Merender video... $pct%'
+                              ? AppStrings.of(context).renderingVideoPercent(pct)
                               : s.renderingVideo)
                           : s.renderingPhoto,
                       textAlign: TextAlign.center,
@@ -4017,9 +4025,9 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                             ),
                           ),
                         ),
-                        child: const Text(
-                          'Batal',
-                          style: TextStyle(
+                        child: Text(
+                          s.cancel,
+                          style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -4090,9 +4098,9 @@ class _SavePresetDialogState extends State<_SavePresetDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       backgroundColor: AppTheme.surfaceDark,
-      title: const Text(
-        'Simpan Preset Edit',
-        style: TextStyle(color: AppTheme.textPrimary, fontSize: 15),
+      title: Text(
+        AppStrings.of(context).saveEditPresetTitle,
+        style: const TextStyle(color: AppTheme.textPrimary, fontSize: 15),
       ),
       content: TextField(
         controller: _controller,
@@ -4100,20 +4108,24 @@ class _SavePresetDialogState extends State<_SavePresetDialog> {
         textInputAction: TextInputAction.done,
         onSubmitted: (_) => _submit(),
         style: const TextStyle(color: Colors.white),
-        decoration: const InputDecoration(
-          hintText: 'Misal: Street Moody / Warm Portrait',
-          hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
+        decoration: InputDecoration(
+          hintText: AppStrings.of(context).isId
+              ? 'Misal: Street Moody / Warm Portrait'
+              : 'e.g. Street Moody / Warm Portrait',
+          hintStyle: const TextStyle(color: Colors.white38, fontSize: 12),
         ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Batal', style: TextStyle(color: Colors.white54)),
+          child: Text(AppStrings.of(context).cancel,
+              style: const TextStyle(color: Colors.white54)),
         ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: AppTheme.cinemaAmber),
           onPressed: _submit,
-          child: const Text('Simpan', style: TextStyle(color: Colors.black)),
+          child: Text(AppStrings.of(context).save,
+              style: const TextStyle(color: Colors.black)),
         ),
       ],
     );
