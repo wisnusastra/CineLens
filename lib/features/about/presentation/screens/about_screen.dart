@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.15.2 PRO';
+  static const String appVersion = '3.15.3 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.15.2 PRO',
+        version: 'v3.15.3 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Mesin Ekspor Video Galeri Streaming 1-Frame (`AVAssetReader + AVAssetWriter`): mengganti `AVAssetExportSession` yang sebelumnya memicu tumpukan RAM ~2.6 GB di `mediaplaybackd` + `videocodecd` dan macet di ~39% — kini merender 1 frame per siklus dengan backpressure VideoToolbox sehingga anti-crash, anti-macet, dan jauh lebih dingin',
+                'Jeda Otomatis Sensor Kamera & Pemutar Video saat di Galeri / Editor: otomatis menghentikan sementara `AVCaptureSession` + membersihkan cache GPU Metal saat membuka Galeri, Pratinjau, dan Editor (menghemat ~850+ MB RAM & mencegah iPhone cepat panas saat merender video)',
+              ]
+            : const [
+                'Low-Memory Streaming Gallery Video Exporter (`AVAssetReader + AVAssetWriter`): replaced `AVAssetExportSession` (which accumulated ~2.6 GB across `mediaplaybackd`/`videocodecd` and stalled around 39% under iOS Jetsam) with a deterministic single-frame streaming Metal pipeline with strict hardware encoder backpressure — faster, cooler, and rock-solid',
+                'Automatic Camera & Video Player Suspension in Gallery/Editor: pauses `AVCaptureSession`, releases Metal preview pools, and disposes `AVPlayer` before entering Gallery/Editor to free ~850+ MB of RAM and prevent thermal throttling',
+              ],
+      ),
+      (
+        version: 'v3.15.2 PRO',
+        tag: 'CINE LOG',
         items: isId
             ? const [
                 'Fix Total Video 10-Bit & CINE LOG (`64RGBAHalf` Linear Color Space): memperbaiki bug double-gamma saat menulis buffer 16-bit half-float `hevc10`/`ProRes` sehingga hasil rekam video `CINE LOG` dan 10-bit Main10 kini 1:1 identik datar & akurat dengan foto dan live preview (termasuk saat `HL Metering` aktif)',

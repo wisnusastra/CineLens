@@ -142,6 +142,7 @@ final class ExportProgressReporter {
   private var writerTimeout: DispatchWorkItem?
   private var writerDidStart = false
   private var activeEditorExportSession: AVAssetExportSession?
+  private var activeEditorExportCancel: (() -> Void)?
   private let editorPreviewQueue = DispatchQueue(
     label: "com.cinelens.ios.editorPreview",
     qos: .userInteractive
@@ -499,6 +500,8 @@ final class ExportProgressReporter {
         )
 
       case "cancelEditorExport":
+        self?.activeEditorExportCancel?()
+        self?.activeEditorExportCancel = nil
         self?.activeEditorExportSession?.cancelExport()
         self?.activeEditorExportSession = nil
         result(true)
@@ -3713,12 +3716,69 @@ final class ExportProgressReporter {
     }
   }
 
+  private final class StreamingExportState {
+    private let lock = NSLock()
+    private var _cancelled = false
+    private var _videoDone = false
+    private var _audioDone = false
+    private var _errorMessage: String?
+
+    var isCancelled: Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      return _cancelled
+    }
+
+    var errorMessage: String? {
+      lock.lock()
+      defer { lock.unlock() }
+      return _errorMessage
+    }
+
+    func cancel() {
+      lock.lock()
+      _cancelled = true
+      lock.unlock()
+    }
+
+    func setError(_ message: String) {
+      lock.lock()
+      if _errorMessage == nil { _errorMessage = message }
+      lock.unlock()
+    }
+
+    func claimVideoDone() -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      if _videoDone { return false }
+      _videoDone = true
+      return true
+    }
+
+    func claimAudioDone() -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      if _audioDone { return false }
+      _audioDone = true
+      return true
+    }
+  }
+
+  /// Low-memory 1-frame-at-a-time streaming video exporter (`AVAssetReader` + `AVAssetWriter`).
+  /// Replaces `AVAssetExportSession` which buffered dozens of 4K IOSurfaces in `mediaplaybackd`
+  /// + `videocodecd` (~2.6 GB RAM), causing thermal throttling and ~39% stalls under iOS Jetsam.
   private func editorExportVideo(
     args: [String: Any],
     path: String,
     fps: Int32,
     result: @escaping FlutterResult
   ) {
+    // Pause live camera + flush heavy GPU caches before rendering so iPhone stays cool & under RAM limits.
+    self.nativeEngine?.pause()
+    self.pauseDopTelemetry()
+    AppDelegate.gradingContext.clearCaches()
+    AppDelegate.videoExportContext.clearCaches()
+
     let params = PhotoEditor.Params.from(args)
     let (filmLook, effectLook) = AppDelegate.editorLooks(args: args)
     let identity: [Double] = [
@@ -3736,17 +3796,10 @@ final class ExportProgressReporter {
       )
     try? FileManager.default.removeItem(at: outputURL)
     let done = ReplyOnce(result)
+    let channel = self.nativeChannel
 
     Task {
-      guard let composition = await AppDelegate.gradedVideoComposition(
-        asset: asset,
-        matrix: activeMatrix,
-        filmLook: filmLook,
-        effectLook: effectLook,
-        anamorphic: false,
-        frameRate: fps,
-        edit: params
-      ) else {
+      guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
         done.send(
           FlutterError(
             code: "export_failed",
@@ -3757,69 +3810,492 @@ final class ExportProgressReporter {
         return
       }
 
-      guard let exportSession = AVAssetExportSession(
-        asset: asset,
-        presetName: AppDelegate.bestVideoExportPreset(for: asset)
-      ) else {
+      let preferredTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+      let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+      guard naturalSize.width > 1, naturalSize.height > 1 else {
+        done.send(
+          FlutterError(
+            code: "export_failed",
+            message: "Dimensi video tidak valid.",
+            details: nil
+          )
+        )
+        return
+      }
+      let nominalRate = (try? await videoTrack.load(.nominalFrameRate)) ?? 0
+      let effectiveFps = fps > 0 ? Int(fps) : (nominalRate > 1 ? Int(nominalRate.rounded()) : 30)
+
+      let orientedRect = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform)
+      let baseWidth = abs(orientedRect.width).rounded()
+      let baseHeight = abs(orientedRect.height).rounded()
+      var renderW = baseWidth
+      var renderH = baseHeight
+      if params.hasGeometryChanges {
+        let geoSize = PhotoEditor.outputSize(
+          for: CGSize(width: renderW, height: renderH),
+          params: params
+        )
+        renderW = geoSize.width
+        renderH = geoSize.height
+      }
+      // Keep within VideoToolbox hardware 4K limit (4096px longest edge, even dimensions).
+      let longestEdge = max(renderW, renderH)
+      if longestEdge > 4096.0 {
+        let scale = 4096.0 / longestEdge
+        renderW *= scale
+        renderH *= scale
+      }
+      let outW = max(2, Int(floor(renderW / 2.0) * 2.0))
+      let outH = max(2, Int(floor(renderH / 2.0) * 2.0))
+      let renderSize = CGSize(width: CGFloat(outW), height: CGFloat(outH))
+      let targetRect = CGRect(origin: .zero, size: renderSize)
+
+      let rawDur = (try? await asset.load(.duration))?.seconds ?? 0
+      let totalDuration = rawDur.isFinite ? max(0.0, rawDur) : 0.0
+      let trimStart = min(max(params.trimStart, 0.0), 0.98)
+      let trimEnd = min(max(params.trimEnd, trimStart + 0.02), 1.0)
+      let hasTrim = totalDuration > 0.2 && (trimStart > 0.002 || trimEnd < 0.998)
+      let sessionStart = hasTrim
+        ? CMTime(seconds: totalDuration * trimStart, preferredTimescale: 600)
+        : CMTime.zero
+      let clipDuration = hasTrim
+        ? max(0.05, totalDuration * (trimEnd - trimStart))
+        : max(0.05, totalDuration)
+
+      let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first
+      var normGain: Double = 1.0
+      if params.normalizeAudio, let aTrack = audioTrack {
+        normGain = await PhotoEditor.loudnessNormalizationGain(for: asset, track: aTrack)
+      }
+      let needsAudioNormalize = audioTrack != nil && abs(normGain - 1.0) > 0.02
+
+      let reader: AVAssetReader
+      let writer: AVAssetWriter
+      do {
+        reader = try AVAssetReader(asset: asset)
+        writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+      } catch {
         done.send(
           FlutterError(
             code: "export_unavailable",
-            message: "Perangkat ini tidak bisa mengekspor video hasil edit.",
+            message: error.localizedDescription,
             details: nil
           )
         )
         return
       }
 
-      exportSession.outputURL = outputURL
-      exportSession.outputFileType = exportSession.supportedFileTypes.contains(.mov)
-        ? .mov
-        : (exportSession.supportedFileTypes.first ?? .mp4)
-      exportSession.videoComposition = composition
-      exportSession.shouldOptimizeForNetworkUse = false
-
-      let rawDur = (try? await asset.load(.duration))?.seconds ?? 0
-      let duration = rawDur.isFinite ? max(0.0, rawDur) : 0.0
-      // Optional video trim (normalised 0...1 range from Gallery Editor).
-      let trimStart = min(max(params.trimStart, 0.0), 0.98)
-      let trimEnd = min(max(params.trimEnd, trimStart + 0.02), 1.0)
-      if duration > 0.2 && (trimStart > 0.002 || trimEnd < 0.998) {
-        let startTime = CMTime(seconds: duration * trimStart, preferredTimescale: 600)
-        let clipDur = CMTime(seconds: duration * (trimEnd - trimStart), preferredTimescale: 600)
-        exportSession.timeRange = CMTimeRange(start: startTime, duration: clipDur)
+      if hasTrim {
+        let trimDur = CMTime(seconds: clipDuration, preferredTimescale: 600)
+        reader.timeRange = CMTimeRange(start: sessionStart, duration: trimDur)
       }
 
-      // Optional -14 LUFS loudness normalization via AVMutableAudioMix.
-      if params.normalizeAudio,
-         let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first {
-        let gain = await PhotoEditor.loudnessNormalizationGain(for: asset, track: audioTrack)
-        if abs(gain - 1.0) > 0.02 {
+      let videoReaderOutput = AVAssetReaderTrackOutput(
+        track: videoTrack,
+        outputSettings: [
+          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ]
+      )
+      videoReaderOutput.alwaysCopiesSampleData = false
+      guard reader.canAdd(videoReaderOutput) else {
+        done.send(
+          FlutterError(
+            code: "export_failed",
+            message: "Tidak dapat membaca trek video.",
+            details: nil
+          )
+        )
+        return
+      }
+      reader.add(videoReaderOutput)
+
+      let pixels = Double(outW * outH)
+      let bitrate = min(max(Int(pixels * Double(max(effectiveFps, 24)) * 0.14), 8_000_000), 42_000_000)
+      let colorProps: [String: Any] = [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+      ]
+      let hevcSettings: [String: Any] = [
+        AVVideoCodecKey: AVVideoCodecType.hevc.rawValue,
+        AVVideoWidthKey: outW,
+        AVVideoHeightKey: outH,
+        AVVideoColorPropertiesKey: colorProps,
+        AVVideoCompressionPropertiesKey: [
+          AVVideoAverageBitRateKey: bitrate,
+          AVVideoExpectedSourceFrameRateKey: effectiveFps,
+        ],
+      ]
+      let h264Settings: [String: Any] = [
+        AVVideoCodecKey: AVVideoCodecType.h264.rawValue,
+        AVVideoWidthKey: outW,
+        AVVideoHeightKey: outH,
+        AVVideoColorPropertiesKey: colorProps,
+        AVVideoCompressionPropertiesKey: [
+          AVVideoAverageBitRateKey: bitrate,
+          AVVideoExpectedSourceFrameRateKey: effectiveFps,
+        ],
+      ]
+      let videoSettings = writer.canApply(outputSettings: hevcSettings, forMediaType: .video)
+        ? hevcSettings
+        : h264Settings
+      let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+      videoWriterInput.expectsMediaDataInRealTime = false
+      guard writer.canAdd(videoWriterInput) else {
+        done.send(
+          FlutterError(
+            code: "export_unavailable",
+            message: "Encoder video tidak mendukung resolusi ini.",
+            details: nil
+          )
+        )
+        return
+      }
+      writer.add(videoWriterInput)
+
+      let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: videoWriterInput,
+        sourcePixelBufferAttributes: [
+          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+          kCVPixelBufferWidthKey as String: outW,
+          kCVPixelBufferHeightKey as String: outH,
+          kCVPixelBufferMetalCompatibilityKey as String: true,
+          kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ]
+      )
+
+      // Optional Audio Track: zero-copy compressed passthrough by default, or
+      // AVAssetReaderAudioMixOutput -> AAC when loudness normalization is requested.
+      var audioReaderOutput: AVAssetReaderOutput?
+      var audioWriterInput: AVAssetWriterInput?
+      if let aTrack = audioTrack {
+        let formatDescs = (try? await aTrack.load(.formatDescriptions)) ?? []
+        if needsAudioNormalize {
+          var channelCount = 2
+          if let desc = formatDescs.first,
+             let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+            channelCount = max(1, min(Int(asbd.mChannelsPerFrame), 2))
+          }
+          let pcmSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48000,
+            AVNumberOfChannelsKey: channelCount,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+          ]
+          let mixOutput = AVAssetReaderAudioMixOutput(
+            audioTracks: [aTrack],
+            audioSettings: pcmSettings
+          )
           let audioMix = AVMutableAudioMix()
-          let inputParams = AVMutableAudioMixInputParameters(track: audioTrack)
-          inputParams.setVolume(Float(min(max(gain, 0.0), 1.0)), at: .zero)
+          let inputParams = AVMutableAudioMixInputParameters(track: aTrack)
+          inputParams.setVolume(Float(min(max(normGain, 0.0), 1.0)), at: .zero)
           audioMix.inputParameters = [inputParams]
-          exportSession.audioMix = audioMix
-        }
-      }
-
-      DispatchQueue.main.async {
-        self.activeEditorExportSession = exportSession
-      }
-      let timeout = min(max(180.0, duration * 15.0), 900.0)
-      AppDelegate.finishExport(
-        exportSession,
-        outputURL: outputURL,
-        inputPath: path,
-        timeout: timeout,
-        channel: self.nativeChannel,
-        done: done,
-        returnErrorOnTimeout: true,
-        onFinished: { [weak self] in
-          if self?.activeEditorExportSession === exportSession {
-            self?.activeEditorExportSession = nil
+          mixOutput.audioMix = audioMix
+          mixOutput.alwaysCopiesSampleData = false
+          let aacSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48000,
+            AVNumberOfChannelsKey: channelCount,
+            AVEncoderBitRateKey: channelCount >= 2 ? 256000 : 192000,
+          ]
+          let aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
+          aIn.expectsMediaDataInRealTime = false
+          if reader.canAdd(mixOutput) && writer.canAdd(aIn) {
+            reader.add(mixOutput)
+            writer.add(aIn)
+            audioReaderOutput = mixOutput
+            audioWriterInput = aIn
+          }
+        } else {
+          let passOut = AVAssetReaderTrackOutput(track: aTrack, outputSettings: nil)
+          passOut.alwaysCopiesSampleData = false
+          let aIn = AVAssetWriterInput(
+            mediaType: .audio,
+            outputSettings: nil,
+            sourceFormatHint: formatDescs.first
+          )
+          aIn.expectsMediaDataInRealTime = false
+          if reader.canAdd(passOut) && writer.canAdd(aIn) {
+            reader.add(passOut)
+            writer.add(aIn)
+            audioReaderOutput = passOut
+            audioWriterInput = aIn
           }
         }
-      )
+      }
+
+      guard reader.startReading() else {
+        done.send(
+          FlutterError(
+            code: "export_failed",
+            message: reader.error?.localizedDescription ?? "Gagal membaca video sumber.",
+            details: nil
+          )
+        )
+        return
+      }
+      guard writer.startWriting() else {
+        reader.cancelReading()
+        done.send(
+          FlutterError(
+            code: "export_failed",
+            message: writer.error?.localizedDescription ?? "Gagal menyiapkan encoder video.",
+            details: nil
+          )
+        )
+        return
+      }
+      writer.startSession(atSourceTime: sessionStart)
+
+      let videoQueue = DispatchQueue(label: "com.cinelens.ios.editorVideoExport", qos: .userInitiated)
+      let audioQueue = DispatchQueue(label: "com.cinelens.ios.editorAudioExport", qos: .userInitiated)
+      let group = DispatchGroup()
+      let state = StreamingExportState()
+      let finishVideoInput: () -> Void = {
+        if state.claimVideoDone() {
+          if writer.status == .writing { videoWriterInput.markAsFinished() }
+          group.leave()
+        }
+      }
+      let finishAudioInput: () -> Void = {
+        if let aIn = audioWriterInput, state.claimAudioDone() {
+          if writer.status == .writing { aIn.markAsFinished() }
+          group.leave()
+        }
+      }
+      let abortAll: () -> Void = {
+        state.cancel()
+        reader.cancelReading()
+        videoQueue.async { finishVideoInput() }
+        if audioWriterInput != nil {
+          audioQueue.async { finishAudioInput() }
+        }
+      }
+      DispatchQueue.main.async { [weak self] in
+        self?.activeEditorExportCancel = abortAll
+      }
+      let exportCtx = AppDelegate.videoExportContext
+      let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+      let resTag = max(outW, outH) >= 3000 ? "4K" : "1080p"
+
+      group.enter()
+      var frameIndex = 0
+      var lastVideoPTS: CMTime?
+      var lastReportedProgress = -1.0
+
+      videoWriterInput.requestMediaDataWhenReady(on: videoQueue) {
+        while videoWriterInput.isReadyForMoreMediaData {
+          if state.isCancelled {
+            finishVideoInput()
+            return
+          }
+          var keepGoing = true
+          autoreleasepool {
+            guard let sample = videoReaderOutput.copyNextSampleBuffer() else {
+              finishVideoInput()
+              keepGoing = false
+              return
+            }
+            guard let srcBuf = CMSampleBufferGetImageBuffer(sample) else { return }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if CMTimeCompare(pts, sessionStart) < 0 { return }
+            if let prev = lastVideoPTS, CMTimeCompare(pts, prev) <= 0 { return }
+
+            let srcCI = CIImage(cvPixelBuffer: srcBuf)
+            let srcExt = srcCI.extent
+            let alreadyOriented =
+              abs(srcExt.width - baseWidth) < 1.0 && abs(srcExt.height - baseHeight) < 1.0
+            var oriented = (!preferredTransform.isIdentity && !alreadyOriented)
+              ? srcCI.transformed(by: preferredTransform)
+              : srcCI
+            if oriented.extent.origin != .zero {
+              oriented = oriented.transformed(
+                by: CGAffineTransform(
+                  translationX: -oriented.extent.origin.x,
+                  y: -oriented.extent.origin.y
+                )
+              )
+            }
+
+            var output = PhotoEditor.applyGeometryAndOptics(params, to: oriented)
+            output = PhotoEditor.applyColor(params, to: output)
+            output = PhotoEditor.applyMasks(params, to: output)
+            if let look = filmLook {
+              output = look.apply(to: output, frameIndex: frameIndex, isVideo: true)
+            } else if let look = effectLook {
+              let graded = activeMatrix.count == 20
+                ? AppDelegate.colorMatrixImage(activeMatrix, to: output)
+                : output
+              output = look.apply(to: graded, frameIndex: frameIndex, isVideo: true)
+            } else if activeMatrix.count == 20 && !AppDelegate.isIdentityColorMatrix(activeMatrix) {
+              output = AppDelegate.colorMatrixImage(activeMatrix, to: output)
+            }
+            output = PhotoEditor.applyLensBlur(params, to: output)
+            output = PhotoEditor.applyFinish(params, to: output, frameIndex: frameIndex)
+            if params.frameStyle != "none" || params.frameDateStamp {
+              output = PhotoEditor.applyVideoWatermarkFrame(
+                style: params.frameStyle,
+                theme: params.frameTheme,
+                customText: params.frameCustomText,
+                dateStamp: params.frameDateStamp,
+                showExif: params.frameExifCaption,
+                specLine1: "\(resTag) · \(effectiveFps)FPS",
+                specLine2: "CINELENS PRO",
+                to: output
+              )
+            }
+            if output.extent.origin != .zero {
+              output = output.transformed(
+                by: CGAffineTransform(
+                  translationX: -output.extent.origin.x,
+                  y: -output.extent.origin.y
+                )
+              )
+            }
+            if abs(output.extent.width - renderSize.width) > 1.0
+              || abs(output.extent.height - renderSize.height) > 1.0 {
+              let sx = renderSize.width / max(output.extent.width, 1.0)
+              let sy = renderSize.height / max(output.extent.height, 1.0)
+              output = output
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                .cropped(to: targetRect)
+            } else {
+              output = output.cropped(to: targetRect)
+            }
+            let opaqueFrame = output.settingAlphaOne(in: targetRect)
+
+            var dstBuf: CVPixelBuffer?
+            if let pool = adaptor.pixelBufferPool {
+              CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dstBuf)
+            }
+            if dstBuf == nil {
+              CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                outW,
+                outH,
+                kCVPixelFormatType_32BGRA,
+                [
+                  kCVPixelBufferMetalCompatibilityKey as String: true,
+                  kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                ] as CFDictionary,
+                &dstBuf
+              )
+            }
+            guard let pixelBuffer = dstBuf else {
+              state.setError("Gagal mengalokasikan buffer frame video.")
+              abortAll()
+              keepGoing = false
+              return
+            }
+
+            exportCtx.render(opaqueFrame, to: pixelBuffer, bounds: targetRect, colorSpace: srgb)
+
+            if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
+              state.setError(writer.error?.localizedDescription ?? "Encoder gagal menulis frame video.")
+              abortAll()
+              keepGoing = false
+              return
+            }
+
+            lastVideoPTS = pts
+            frameIndex &+= 1
+            if frameIndex % 60 == 0 {
+              exportCtx.clearCaches()
+            }
+
+            let elapsed = pts.seconds - sessionStart.seconds
+            if elapsed.isFinite {
+              let progress = min(max(elapsed / clipDuration, 0.0), 0.99)
+              if progress - lastReportedProgress >= 0.01 {
+                lastReportedProgress = progress
+                DispatchQueue.main.async {
+                  channel?.invokeMethod("exportProgress", arguments: ["progress": progress])
+                }
+              }
+            }
+          }
+          if !keepGoing { return }
+        }
+      }
+
+      if let aOut = audioReaderOutput, let aIn = audioWriterInput {
+        group.enter()
+        aIn.requestMediaDataWhenReady(on: audioQueue) {
+          while aIn.isReadyForMoreMediaData {
+            if state.isCancelled {
+              finishAudioInput()
+              return
+            }
+            guard let sample = aOut.copyNextSampleBuffer() else {
+              finishAudioInput()
+              return
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if CMTimeCompare(pts, sessionStart) < 0 { continue }
+            if !aIn.append(sample) {
+              finishAudioInput()
+              return
+            }
+          }
+        }
+      }
+
+      group.notify(queue: videoQueue) {
+        exportCtx.clearCaches()
+        DispatchQueue.main.async { [weak self] in
+          self?.activeEditorExportCancel = nil
+        }
+        if state.isCancelled {
+          reader.cancelReading()
+          writer.cancelWriting()
+          try? FileManager.default.removeItem(at: outputURL)
+          if let errMsg = state.errorMessage {
+            done.send(FlutterError(code: "export_failed", message: errMsg, details: nil))
+          } else {
+            done.send(
+              FlutterError(
+                code: "export_cancelled",
+                message: "Ekspor video dibatalkan.",
+                details: nil
+              )
+            )
+          }
+          return
+        }
+        if reader.status == .failed {
+          writer.cancelWriting()
+          try? FileManager.default.removeItem(at: outputURL)
+          done.send(
+            FlutterError(
+              code: "export_failed",
+              message: reader.error?.localizedDescription ?? "Gagal membaca video sumber.",
+              details: nil
+            )
+          )
+          return
+        }
+        writer.finishWriting {
+          exportCtx.clearCaches()
+          if writer.status == .completed {
+            DispatchQueue.main.async {
+              channel?.invokeMethod("exportProgress", arguments: ["progress": 1.0])
+            }
+            done.send(outputURL.path)
+          } else {
+            try? FileManager.default.removeItem(at: outputURL)
+            done.send(
+              FlutterError(
+                code: "export_failed",
+                message: writer.error?.localizedDescription ?? "Video export failed.",
+                details: nil
+              )
+            )
+          }
+        }
+      }
     }
   }
 
@@ -12309,6 +12785,21 @@ final class NativeCinemaCameraEngine: NSObject,
       self.focusPullTimer = nil
       if self.session.isRunning {
         self.session.stopRunning()
+      }
+      // Flush GPU caches & preview pools while paused (Gallery/Editor/Background)
+      // so `cameracaptured` + `Runner` drop ~800MB+ RAM and stay cool during export.
+      self.renderQueue.async { [weak self] in
+        guard let self = self else { return }
+        self.stateLock.lock()
+        self.latestPixelBuffer = nil
+        self.previewPool = nil
+        self.previewPoolSize = (0, 0)
+        self.stateLock.unlock()
+        Self.previewContext.clearCaches()
+      }
+      self.writerQueue.async {
+        Self.videoWriterContext.clearCaches()
+        Self.videoWriterContextRGBAh.clearCaches()
       }
     }
   }

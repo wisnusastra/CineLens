@@ -2961,8 +2961,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     unawaited(refreshStorageInfo());
   }
 
+  bool _cameraPausedForRoute = false;
+
+  void pauseCameraSession() {
+    if (_disposed) return;
+    _cameraPausedForRoute = true;
+    unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraPause());
+  }
+
   void resumeCameraSession() {
     if (_disposed) return;
+    _cameraPausedForRoute = false;
     unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraResume());
   }
 
@@ -2979,9 +2988,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         unawaited(_handleBackgroundTransition());
       case AppLifecycleState.resumed:
         _isBackgrounded = false;
-        unawaited(
-          ref.read(cinemaCameraRepositoryProvider).nativeCameraResume(),
-        );
+        if (!_cameraPausedForRoute) {
+          unawaited(
+            ref.read(cinemaCameraRepositoryProvider).nativeCameraResume(),
+          );
+        }
       case AppLifecycleState.inactive:
         break;
     }

@@ -593,7 +593,12 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen>
     final path = _currentPath;
     if (path == null) return;
 
-    _videoController?.pause();
+    if (_isVideo) {
+      await _disposeVideoPlayer();
+    } else {
+      _videoController?.pause();
+    }
+    if (!mounted) return;
     final edited = await context.push<bool>(
       '/editor',
       extra: PhotoEditorArgs(
@@ -603,6 +608,9 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen>
       ),
     );
     if (!mounted) return;
+    if (_isVideo) {
+      _syncActiveItem();
+    }
     if (edited == true) {
       setState(() => _didMutate = true);
       unawaited(_loadEditMemoryFor(path));

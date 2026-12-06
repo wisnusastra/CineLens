@@ -549,6 +549,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                           ? null
                           : () async {
                               if (haptics) HapticFeedback.selectionClick();
+                              _notifier.pauseCameraSession();
                               await context.push('/gallery');
                               if (mounted) {
                                 _armHardwareShutterCooldown();
@@ -2031,6 +2032,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                   ? null
                   : () async {
                       if (haptics) HapticFeedback.selectionClick();
+                      _notifier.pauseCameraSession();
                       await context.push('/gallery');
                       if (mounted) {
                         _armHardwareShutterCooldown();
@@ -2669,6 +2671,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       if (state == null) return;
 
       if (state.autoPreviewAfterCapture) {
+        _notifier.pauseCameraSession();
         await context.push<bool>(
           '/preview',
           extra: CapturedPreviewArgs.photo(
@@ -2813,6 +2816,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
                 ),
                 onPressed: () async {
                   ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                  _notifier.pauseCameraSession();
                   await context.push<bool>('/preview', extra: previewArgs);
                   if (mounted) {
                     _notifier.resumeCameraSession();
@@ -2885,6 +2889,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         isPostCapture: true,
       );
       if (latestState.autoPreviewAfterCapture) {
+        _notifier.pauseCameraSession();
         await context.push<bool>('/preview', extra: args);
         if (mounted) {
           _armHardwareShutterCooldown(1800);
