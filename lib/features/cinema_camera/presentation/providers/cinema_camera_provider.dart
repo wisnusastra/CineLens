@@ -1124,7 +1124,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     state = AsyncData(next);
     _syncLiveMetalIfActive(next);
     unawaited(repo.saveCineLogEnabled(enabled));
-    unawaited(repo.saveDirectLutRecordingEnabled(nextDirectLut));
+    unawaited(repo.saveDirectLutRecording(nextDirectLut));
     if (enabled && latest.videoCodec == 'hevc8') {
       unawaited(repo.saveVideoCodec('hevc10'));
     }
