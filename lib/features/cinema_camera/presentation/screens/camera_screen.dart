@@ -2711,27 +2711,47 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     final deletedPath = _notifier.consumeLastPendingDeletePath();
     if (deletedPath == null || !mounted) return;
     final s = AppStrings.of(context);
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(
-            s.isId ? 'Media dihapus dari Galeri.' : 'Removed from Gallery.',
-            style: const TextStyle(fontSize: 12),
+          content: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.isId ? 'Media dihapus dari Galeri.' : 'Removed from Gallery.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.cinemaAmber,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  messenger.hideCurrentSnackBar();
+                  _notifier.cancelDeferredDelete(deletedPath);
+                  if (mounted) {
+                    _toast(s.isId ? 'Media dipulihkan.' : 'Media restored.');
+                  }
+                },
+                child: Text(
+                  s.isId ? 'URUNGKAN' : 'UNDO',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
           ),
           backgroundColor: AppTheme.cardDark,
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(milliseconds: 3400),
-          action: SnackBarAction(
-            label: s.isId ? 'URUNGKAN' : 'UNDO',
-            textColor: AppTheme.cinemaAmber,
-            onPressed: () {
-              _notifier.cancelDeferredDelete(deletedPath);
-              if (mounted) {
-                _toast(s.isId ? 'Media dipulihkan.' : 'Media restored.');
-              }
-            },
-          ),
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 108),
+          duration: const Duration(milliseconds: 3200),
         ),
       );
   }
@@ -2811,7 +2831,8 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           ),
           backgroundColor: AppTheme.cardDark,
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 3),
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 108),
+          duration: const Duration(milliseconds: 2800),
         ),
       );
   }
@@ -2832,7 +2853,12 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         await _unlockOrientation();
         if (!mounted) return;
         if (result == null) {
-          _toast('Recording not saved.', isError: true);
+          _toast(
+            AppStrings.of(context).isId
+                ? 'Rekaman tidak tersimpan.'
+                : 'Recording not saved.',
+            isError: true,
+          );
           return;
         }
         if (result.warning != null) _toast(result.warning!);
@@ -2981,6 +3007,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         backgroundColor:
             isError ? const Color(0xFFB3261E) : AppTheme.cardDark,
         behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 108),
         duration: const Duration(seconds: 2),
       ),
     );

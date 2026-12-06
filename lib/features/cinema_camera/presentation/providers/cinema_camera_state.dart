@@ -501,11 +501,11 @@ class CinemaCameraState {
   /// Single source of truth for whether the active video stream burns the Film LUT
   /// into the recorded `.mov` (`REC LUT`) vs monitoring only (`MON LUT`).
   bool get isBurnLutForVideoRecording {
-    if (isProResVideoCodec) {
-      return bakeLookIntoProRes && hasRenderableLook;
-    }
     if (cineLogEnabled) {
       return directLutRecordingEnabled && hasRenderableLook;
+    }
+    if (isProResVideoCodec) {
+      return bakeLookIntoProRes && hasRenderableLook;
     }
     return directLutRecordingEnabled || hasRenderableLook;
   }

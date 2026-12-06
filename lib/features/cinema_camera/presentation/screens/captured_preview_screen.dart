@@ -406,33 +406,52 @@ class _CapturedPreviewScreenState extends ConsumerState<CapturedPreviewScreen>
 
     if (!mounted) return;
     final s = AppStrings.of(context);
-    ScaffoldMessenger.of(context)
+    final messenger = ScaffoldMessenger.of(context);
+    messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text(
-            s.isId ? 'Media dihapus.' : 'Media deleted.',
-            style: const TextStyle(fontSize: 12),
+          content: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.isId ? 'Media dihapus.' : 'Media deleted.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.cinemaAmber,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  messenger.hideCurrentSnackBar();
+                  notifier.cancelDeferredDelete(removedMedia.path);
+                  if (!mounted) return;
+                  setState(() {
+                    final restoreAt = removedIndex.clamp(0, _galleryItems.length);
+                    _galleryItems.insert(restoreAt, removedMedia);
+                    _currentIndex = restoreAt;
+                  });
+                  _pageController?.jumpToPage(_currentIndex);
+                  _syncActiveItem();
+                  _scrollFilmstripToCurrent(animate: true);
+                },
+                child: Text(
+                  s.isId ? 'URUNGKAN' : 'UNDO',
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
           ),
           backgroundColor: AppTheme.cardDark,
           behavior: SnackBarBehavior.floating,
-          duration: const Duration(milliseconds: 3400),
-          action: SnackBarAction(
-            label: s.isId ? 'URUNGKAN' : 'UNDO',
-            textColor: AppTheme.cinemaAmber,
-            onPressed: () {
-              notifier.cancelDeferredDelete(removedMedia.path);
-              if (!mounted) return;
-              setState(() {
-                final restoreAt = removedIndex.clamp(0, _galleryItems.length);
-                _galleryItems.insert(restoreAt, removedMedia);
-                _currentIndex = restoreAt;
-              });
-              _pageController?.jumpToPage(_currentIndex);
-              _syncActiveItem();
-              _scrollFilmstripToCurrent(animate: true);
-            },
-          ),
+          duration: const Duration(milliseconds: 3200),
         ),
       );
   }

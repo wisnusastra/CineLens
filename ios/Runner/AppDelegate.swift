@@ -2554,20 +2554,9 @@ final class ExportProgressReporter {
       output = graded
     }
 
-    // Ultra-subtle optical micro-acutance on standard HEVC stills (when user
-    // left acutance at 0) to restore fine micro-texture softened by Apple's
-    // low-light ISP without introducing digital sharpening halos.
-    let userAcutance = effects?.acutance ?? 0.0
-    if !isRaw && userAcutance <= 0.005 {
-      let sharpExt = output.extent
-      output = output.clampedToExtent().applyingFilter(
-        "CISharpenLuminance",
-        parameters: [
-          "inputSharpness": CGFloat(0.14),
-          "inputRadius": CGFloat(0.50)
-        ]
-      ).cropped(to: sharpExt)
-    }
+    // Preserve organic lens micro-texture: never apply forced automatic sharpening
+    // on top of Apple's HEVC/zoomed ISP output (user `acutance` slider handles
+    // sharpening cleanly inside `FilmLook.apply` only when explicitly dialed > 0).
 
     // Optional anamorphic adapter desqueeze (1.33x / 1.55x horizontal stretch).
     if desqueeze > 1.02 && desqueeze <= 2.0 {
@@ -12035,9 +12024,11 @@ final class NativeCinemaCameraEngine: NSObject,
   }()
 
   /// 16-bit half-float `RGBAh` Metal CIContext for true 10-bit HEVC Main10,
-  /// ProRes 422 LT/422/HQ, and CineLog video recording — eliminates sky/shadow banding!
+  /// ProRes 422 LT/422/HQ, and CineLog video recording — works in sRGB gamma
+  /// and outputs Extended Linear sRGB for `kCVPixelFormatType_64RGBAHalf`!
   private static let videoWriterContextRGBAh: CIContext = {
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)
+    let linearSrgb = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? srgb
     var opts: [CIContextOption: Any] = [
       .useSoftwareRenderer: false,
       .workingFormat: CIFormat.RGBAh,
@@ -12046,7 +12037,9 @@ final class NativeCinemaCameraEngine: NSObject,
     ]
     if let cs = srgb {
       opts[.workingColorSpace] = cs
-      opts[.outputColorSpace] = cs
+    }
+    if let outCs = linearSrgb {
+      opts[.outputColorSpace] = outCs
     }
     if let dev = MTLCreateSystemDefaultDevice() {
       return CIContext(mtlDevice: dev, options: opts)
@@ -13859,8 +13852,9 @@ final class NativeCinemaCameraEngine: NSObject,
     // is needed): updates `activeLook` immediately under `stateLock` so dragging
     // Mix / Halation / Bloom / Deep Shadow / Acutance / Roll-Off / Grain / Vignette
     // responds at true 60-120Hz with ZERO `lutQueue` latency or dropped frames!
+    let isNoCubeTone = (toneId == nil || toneId == "standard")
     let canUpdateSynchronously = (imported == nil)
-      && (toneId == nil || FilmEngine.hasCachedCube(for: toneId, highPrecision: highPrec))
+      && (isNoCubeTone || FilmEngine.hasCachedCube(for: toneId, highPrecision: highPrec))
     if canUpdateSynchronously {
       var look = FilmEngine.look(
         toneId: toneId,
@@ -13952,6 +13946,7 @@ final class NativeCinemaCameraEngine: NSObject,
         pConn.isVideoMirrored = (self.currentPosition == .front)
       }
 
+      let capturedZoom = Double(self.activeDevice?.videoZoomFactor ?? 1.0)
       let bayerRawFmt = (processZero && !hiRes48MP)
         ? self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
             AVCapturePhotoOutput.isBayerRAWPixelFormat($0)
@@ -13970,7 +13965,24 @@ final class NativeCinemaCameraEngine: NSObject,
             rawFilter.colorNoiseReductionAmount = nightStack ? 0.22 : 0.14
           }
           if rawFilter.isSharpnessSupported { rawFilter.sharpnessAmount = 0.10 }
-          return rawFilter.outputImage
+          if let rawImg = rawFilter.outputImage {
+            // Bayer RAW ignores hardware digital zoom; center-crop cleanly so Process Zero
+            // zoomed shots (35mm/48mm/pinch) match the live viewfinder framing!
+            if capturedZoom > 1.02 {
+              let e = rawImg.extent
+              let cw = max(2, (e.width / CGFloat(capturedZoom)).rounded())
+              let ch = max(2, (e.height / CGFloat(capturedZoom)).rounded())
+              let rect = CGRect(
+                x: e.midX - cw / 2.0,
+                y: e.midY - ch / 2.0,
+                width: cw,
+                height: ch
+              )
+              return rawImg.cropped(to: rect)
+            }
+            return rawImg
+          }
+          return nil
         }
         return CIImage(data: data, options: [.applyOrientationProperty: true])
       }
@@ -14083,7 +14095,9 @@ final class NativeCinemaCameraEngine: NSObject,
         if #available(iOS 16.0, *) {
           settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
         }
-        settings.photoQualityPrioritization = .balanced
+        // Digitally zoomed HEVC shots (>1.15x) suffer from aggressive Apple Deep Fusion
+        // foliage/gravel edge halos when `.balanced` is used; `.speed` keeps natural micro-texture.
+        settings.photoQualityPrioritization = (capturedZoom > 1.15) ? .speed : .balanced
         isRawShot = false
       }
 
@@ -14740,9 +14754,21 @@ final class NativeCinemaCameraEngine: NSObject,
               visionRackMix: curVisMix
             )
           }
-          if !burnLut && recCineLog && !isLog {
-            // Monitor-Only LUT (MON LUT) + CineLog: write flat logarithmic 10-bit master
+          let hasColorLutRec = (look?.usesCube == true) || !AppDelegate.isIdentityColorMatrix(matrix)
+          if recCineLog && !isLog && (!burnLut || !hasColorLutRec) {
+            // Monitor-Only LUT (MON LUT) + CineLog, or CineLog + STANDARD tone:
+            // write flat logarithmic 10-bit master (preserving optional optical effects only when burnLut is on).
             fullCI = FilmEngine.applyCineLogCurve(to: fullCI)
+            if burnLut, let fxLook = look, !fxLook.usesCube {
+              fullCI = Self.gradeLiveImage(
+                fullCI,
+                look: fxLook,
+                matrix: matrix,
+                forPreview: false,
+                isVideo: true,
+                frameIndex: Int(fIdx)
+              )
+            }
           } else if burnLut {
             fullCI = Self.gradeLiveImage(
               fullCI,
@@ -14838,19 +14864,30 @@ final class NativeCinemaCameraEngine: NSObject,
           self.stateLock.lock()
           let isVidPrev = self.isVideoModeSnapshot
           self.stateLock.unlock()
-          let hasCreativeGrade = (look != nil) || !AppDelegate.isIdentityColorMatrix(matrix)
+          let hasColorLut = (look?.usesCube == true) || !AppDelegate.isIdentityColorMatrix(matrix)
           let ungradedMonitor = (!isLog && isCineLog)
             ? FilmEngine.applyCineLogCurve(to: ci)
             : ci
-          var displayImage = (liveMetal && hasCreativeGrade)
-            ? Self.gradeLiveImage(
-                ci,
-                look: look,
-                matrix: matrix,
-                forPreview: true,
-                isVideo: isVidPrev
-              )
-            : ungradedMonitor
+          var displayImage: CIImage
+          if liveMetal && hasColorLut {
+            displayImage = Self.gradeLiveImage(
+              ci,
+              look: look,
+              matrix: matrix,
+              forPreview: true,
+              isVideo: isVidPrev
+            )
+          } else if liveMetal, let fxLook = look, !fxLook.usesCube {
+            displayImage = Self.gradeLiveImage(
+              ungradedMonitor,
+              look: fxLook,
+              matrix: matrix,
+              forPreview: true,
+              isVideo: isVidPrev
+            )
+          } else {
+            displayImage = ungradedMonitor
+          }
 
           // Live 50/50 Before | After LUT Split-Screen Preview (left: RAW/CineLog, right: 3D LUT)
           if splitCmp {
@@ -15487,11 +15524,40 @@ final class NativeCinemaCameraEngine: NSObject,
     guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst) == kCVReturnSuccess,
           let pixelBuf = dst else { return }
     let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-    let cs = CGColorSpace(name: CGColorSpace.sRGB)
     let opaqueFrame = image.cropped(to: bounds).settingAlphaOne(in: bounds)
     if use16BitNow {
-      Self.videoWriterContextRGBAh.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
+      // `kCVPixelFormatType_64RGBAHalf` is linear half-float to VideoToolbox.
+      // Rendering in `extendedLinearSRGB` + tagging `TransferFunction_Linear` ensures
+      // VideoToolbox applies exactly one Linear->Rec.709 encode (exact 1:1 parity with
+      // live preview & photo, eliminating washed-out double-gamma in 10-bit/CineLog/ProRes).
+      let linearCs = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+        ?? CGColorSpace(name: CGColorSpace.sRGB)
+      Self.videoWriterContextRGBAh.render(
+        opaqueFrame,
+        to: pixelBuf,
+        bounds: bounds,
+        colorSpace: linearCs
+      )
+      CVBufferSetAttachment(
+        pixelBuf,
+        kCVImageBufferColorPrimariesKey,
+        kCVImageBufferColorPrimaries_ITU_R_709_2,
+        .shouldPropagate
+      )
+      CVBufferSetAttachment(
+        pixelBuf,
+        kCVImageBufferTransferFunctionKey,
+        kCVImageBufferTransferFunction_Linear,
+        .shouldPropagate
+      )
+      CVBufferSetAttachment(
+        pixelBuf,
+        kCVImageBufferYCbCrMatrixKey,
+        kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        .shouldPropagate
+      )
     } else {
+      let cs = CGColorSpace(name: CGColorSpace.sRGB)
       Self.videoWriterContext.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
     }
 

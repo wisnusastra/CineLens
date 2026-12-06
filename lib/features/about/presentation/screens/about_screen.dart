@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.15.1 PRO';
+  static const String appVersion = '3.15.2 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.15.1 PRO',
+        version: 'v3.15.2 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Fix Total Video 10-Bit & CINE LOG (`64RGBAHalf` Linear Color Space): memperbaiki bug double-gamma saat menulis buffer 16-bit half-float `hevc10`/`ProRes` sehingga hasil rekam video `CINE LOG` dan 10-bit Main10 kini 1:1 identik datar & akurat dengan foto dan live preview (termasuk saat `HL Metering` aktif)',
+                'Fix Foto Zoom Lebih Alami Tanpa Halo Tajam Berlebih: menghapus auto-sharpening `CISharpenLuminance` yang sebelumnya menggandakan ketajaman ISP Apple pada foto zoom, menonaktifkan Deep Fusion over-sharpen saat zoom digital, serta menambahkan crop zoom akurat untuk foto Process Zero RAW',
+                'Fix Notifikasi Hapus / Undo Otomatis Hilang: mengganti `SnackBarAction` yang tertahan permanen di Flutter 3.50 dengan tombol inline agar banner `Hapus / Urungkan` otomatis menghilang dalam 3.2 detik dan melayang rapi di atas tombol shutter',
+              ]
+            : const [
+                'Fixed 10-Bit & CINE LOG Video Gamma Parity (`64RGBAHalf` Linear Space): fixed double-gamma encoding when writing 16-bit half-float `hevc10`/`ProRes` buffers so `CINE LOG` and 10-bit videos match still captures and live viewfinder 1:1 even with `HL Metering` enabled',
+                'Cleaner Zoomed Photos Without Artificial Halo Crunch: removed forced double-sharpening on HEVC stills, switched zoomed HEVC captures to natural `.speed` prioritization to prevent Deep Fusion foliage halos, and added exact center zoom-crop for Process Zero Bayer RAW captures',
+                'Auto-Dismissing Delete / Undo Banners: replaced persistent Material 3 `SnackBarAction` with an inline Undo button positioned cleanly above the shutter ring so banners dismiss automatically after 3.2s',
+              ],
+      ),
+      (
+        version: 'v3.15.1 PRO',
+        tag: 'CINE LOG',
         items: isId
             ? const [
                 'Perbaikan Total Mode CINE LOG (Live Viewfinder + Video 10-Bit + Foto): mengaktifkan `CINE LOG` kini langsung mengubah pratinjau ke kurva datar logaritmik (`10.5%` black floor, roll-off highlight lembut, saturasi `0.68`) sekaligus mengaktifkan rekam `MON LUT` 10-bit agar master tetap flat Log meski Anda memantau dengan LUT kreatif',
