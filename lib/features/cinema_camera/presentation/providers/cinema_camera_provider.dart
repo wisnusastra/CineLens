@@ -1102,9 +1102,20 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     }
     if (_disposed) return;
     final latest = state.valueOrNull ?? current;
+    final standardTone = latest.tones.firstWhere(
+      (t) => t.id == 'standard',
+      orElse: () => latest.selectedTone,
+    );
+    final nextDirectLut = enabled ? false : true;
     final next = latest.copyWith(
       cineLogEnabled: enabled,
       appleLogEnabled: enabled ? false : nextAppleLog,
+      // Turning CineLog ON switches immediately to flat Log preview (Standard)
+      // and MON LUT recording so the flat Log curve is instantly visible & saved.
+      selectedTone: enabled ? standardTone : latest.selectedTone,
+      clearLiveDraft: enabled,
+      clearActiveRecipeSlot: enabled,
+      directLutRecordingEnabled: nextDirectLut,
       // Auto-upgrade to 10-bit Main10 when enabling CineLog if still on 8-bit
       videoCodec: (enabled && latest.videoCodec == 'hevc8')
           ? 'hevc10'
@@ -1113,6 +1124,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     state = AsyncData(next);
     _syncLiveMetalIfActive(next);
     unawaited(repo.saveCineLogEnabled(enabled));
+    unawaited(repo.saveDirectLutRecordingEnabled(nextDirectLut));
     if (enabled && latest.videoCodec == 'hevc8') {
       unawaited(repo.saveVideoCodec('hevc10'));
     }
@@ -2660,6 +2672,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
           'frameAspectRatio': current.effectiveFrameAspectRatio,
           'desqueeze': current.anamorphicDesqueeze,
           'appleLogInput': current.appleLogEnabled,
+          'cineLog': current.cineLogEnabled,
           'processZero': current.processZeroEnabled,
           'saveDngRaw': current.saveDngRaw,
           'nightStack': current.nightStack,

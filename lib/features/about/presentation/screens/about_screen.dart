@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.15.0 PRO';
+  static const String appVersion = '3.15.1 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.15.0 PRO',
+        version: 'v3.15.1 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Perbaikan Total Mode CINE LOG (Live Viewfinder + Video 10-Bit + Foto): mengaktifkan `CINE LOG` kini langsung mengubah pratinjau ke kurva datar logaritmik (`10.5%` black floor, roll-off highlight lembut, saturasi `0.68`) sekaligus mengaktifkan rekam `MON LUT` 10-bit agar master tetap flat Log meski Anda memantau dengan LUT kreatif',
+                'Hapus Preset Duplikat `CineLens Flat`: membersihkan preset `CineLens Flat` dari daftar LUT karena fungsinya kini digantikan penuh oleh mesin `CINE LOG` 10-bit sejati',
+              ]
+            : const [
+                'Fixed CINE LOG Pipeline (Live Viewfinder + 10-Bit Video + Photo): toggling `CINE LOG` ON now switches the viewfinder immediately into a true flat logarithmic curve (`10.5%` black lift, soft highlight shoulder, `0.68` chroma volume) and switches recording to `MON LUT` 10-bit so captures stay flat Log even when monitoring with a creative LUT',
+                'Removed Legacy `CineLens Flat` LUT Preset: replaced cleanly by the real 10-bit `CINE LOG` engine',
+              ],
+      ),
+      (
+        version: 'v3.15.0 PRO',
+        tag: 'UI PRO',
         items: isId
             ? const [
                 'UI Pro Design System Refresh (`ui-ux-pro-max` + `design-system`): area sentuh standar iOS `≥ 44pt` pada kontrol HUD & tombol bawah, token warna OLED & scrim kontras tinggi (`≥ 4.5:1`), feedback tekan halus (`_TactilePress`) di semua tombol aksi, ikon vektor seragam (mengganti ikon emoji timer), aksesibilitas VoiceOver (`Semantics`) & dukungan iOS Reduce Motion, plus tombol lipat sub-bar `MIX %` di dek bawah agar viewfinder makin lega',

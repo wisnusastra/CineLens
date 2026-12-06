@@ -1286,7 +1286,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
       if (state.captureMode.isVideo && state.resolution.isOpenGate) '4:3 OG',
       if (state.captureMode.isVideo && state.slowMoLabel.isNotEmpty)
         state.slowMoLabel,
-      if (state.captureMode.isVideo && state.cineLogEnabled) 'CINE LOG',
+      if (state.cineLogEnabled) 'CINE LOG',
       if (hasLiveMetal && state.captureMode.isVideo)
         isVideoBurnLut ? 'REC LUT' : 'MON LUT'
       else if (hasLiveMetal)

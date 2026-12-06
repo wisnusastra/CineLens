@@ -2486,6 +2486,7 @@ final class ExportProgressReporter {
     frameAspectRatio: Double = 0.0,
     desqueeze: Double,
     appleLogInput: Bool,
+    cineLog: Bool = false,
     quality: Double,
     heif10Bit: Bool = false,
     portraitMode: Bool = false,
@@ -2541,7 +2542,9 @@ final class ExportProgressReporter {
     ) {
       output = look.apply(to: working, frameIndex: Int.random(in: 0..<4096))
     } else {
-      var graded = AppDelegate.colorMatrixImage(matrix, to: working)
+      var graded = (cineLog && !appleLogInput && AppDelegate.isIdentityColorMatrix(matrix))
+        ? FilmEngine.applyCineLogCurve(to: working)
+        : AppDelegate.colorMatrixImage(matrix, to: working)
       if let effects = effects, !effects.isNeutral {
         graded = FilmEngine.effectsLook(effects).apply(
           to: graded,
@@ -3319,6 +3322,21 @@ final class ExportProgressReporter {
         done: done
       )
     }
+  }
+
+  /// True when the 20-coefficient Dart color matrix is empty or effectively identity.
+  static func isIdentityColorMatrix(_ matrix: [Double]) -> Bool {
+    guard matrix.count == 20 else { return true }
+    let id: [Double] = [
+      1, 0, 0, 0, 0,
+      0, 1, 0, 0, 0,
+      0, 0, 1, 0, 0,
+      0, 0, 0, 1, 0
+    ]
+    for i in 0..<20 {
+      if abs(matrix[i] - id[i]) > 1e-3 { return false }
+    }
+    return true
   }
 
   /// Applies the 20-coefficient colour matrix Dart sends.
@@ -6119,11 +6137,11 @@ enum FilmEngine {
       func srgbToLin(_ v: Double) -> Double {
         v <= 0.04045 ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4)
       }
-      let logDenom = log10(1.0 + 14.0)
+      let logDenom = log10(1.0 + 18.0)
       func encodeLog(_ lin: Double) -> Double {
         let clamped = max(lin, 0.0)
-        let v = 0.092 + 0.845 * (log10(1.0 + 14.0 * clamped) / logDenom)
-        return min(max(v, 0.0), 0.96)
+        let v = 0.105 + 0.765 * (log10(1.0 + 18.0 * clamped) / logDenom)
+        return min(max(v, 0.0), 0.90)
       }
       for bi in 0..<n {
         let lb = srgbToLin(Double(bi) / last)
@@ -6132,9 +6150,9 @@ enum FilmEngine {
           for ri in 0..<n {
             let lr = srgbToLin(Double(ri) / last)
             let y = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
-            let mr = y + (lr - y) * 0.86
-            let mg = y + (lg - y) * 0.86
-            let mb = y + (lb - y) * 0.86
+            let mr = y + (lr - y) * 0.68
+            let mg = y + (lg - y) * 0.68
+            let mb = y + (lb - y) * 0.68
             values.append(Float(encodeLog(mr)))
             values.append(Float(encodeLog(mg)))
             values.append(Float(encodeLog(mb)))
@@ -6171,10 +6189,10 @@ enum FilmEngine {
       let last = Double(n - 1)
       var values = [Float]()
       values.reserveCapacity(n * n * n * 4)
-      let logDenom = log10(1.0 + 14.0)
+      let logDenom = log10(1.0 + 18.0)
       func decodeLog(_ code: Double) -> Double {
-        let norm = max(0.0, (code - 0.092) / 0.845)
-        return max(0.0, (pow(10.0, norm * logDenom) - 1.0) / 14.0)
+        let norm = max(0.0, (code - 0.105) / 0.765)
+        return max(0.0, (pow(10.0, norm * logDenom) - 1.0) / 18.0)
       }
       func linToSrgb(_ v: Double) -> Double {
         let c = min(max(v, 0.0), 1.0)
@@ -6187,7 +6205,7 @@ enum FilmEngine {
           for ri in 0..<n {
             let dr = decodeLog(Double(ri) / last)
             let y = 0.2126 * dr + 0.7152 * dg + 0.0722 * db
-            let invSat = 1.0 / 0.86
+            let invSat = 1.0 / 0.68
             let lr = max(0.0, y + (dr - y) * invSat)
             let lg = max(0.0, y + (dg - y) * invSat)
             let lb = max(0.0, y + (db - y) * invSat)
@@ -6891,17 +6909,6 @@ enum FilmEngine {
         grain: 0.42, grainSize: 1.2,
         halation: 0.3, bloom: 0.12,
         vignette: 0.36, soften: 0.1
-      ),
-      "cinelens_flat": FilmStockParams(
-        mix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
-        ev: 0.0,
-        k: [2.2, 2.2, 2.2], pivot: [0.5, 0.5, 0.5],
-        sat: 0.8, hlDesat: 0.12, shDesat: 0.12,
-        shadowTint: [0.0, 0.0, 0.0], hlTint: [0.0, 0.0, 0.0],
-        black: 0.1, white: 0.9, mono: nil,
-        grain: 0.0, grainSize: 1.0,
-        halation: 0.0, bloom: 0.0,
-        vignette: 0.0, soften: 0.0
       ),
       "golden_hour": FilmStockParams(
         mix: [1.08, -0.04, -0.04, 0.0, 1.02, -0.02, -0.1, 0.0, 1.1],
@@ -13918,6 +13925,7 @@ final class NativeCinemaCameraEngine: NSObject,
     let toneId = args["toneId"] as? String
     let intensity = (args["intensity"] as? NSNumber)?.doubleValue ?? 1.0
     let appleLogInput = (args["appleLogInput"] as? Bool) ?? false
+    let cineLog = (args["cineLog"] as? Bool) ?? false
     let watermarkStyle = (args["watermarkStyle"] as? String) ?? "none"
     let watermarkTheme = (args["watermarkTheme"] as? String) ?? "white"
     let watermarkText = (args["watermarkText"] as? String) ?? ""
@@ -14021,6 +14029,7 @@ final class NativeCinemaCameraEngine: NSObject,
                 frameAspectRatio: frameAspectRatio,
                 desqueeze: desqueeze,
                 appleLogInput: false,
+                cineLog: cineLog,
                 quality: quality,
                 heif10Bit: heif10Bit,
                 portraitMode: false,
@@ -14114,6 +14123,7 @@ final class NativeCinemaCameraEngine: NSObject,
               frameAspectRatio: frameAspectRatio,
               desqueeze: desqueeze,
               appleLogInput: appleLogInput,
+              cineLog: cineLog,
               quality: quality,
               heif10Bit: heif10Bit,
               portraitMode: false,
@@ -14828,10 +14838,11 @@ final class NativeCinemaCameraEngine: NSObject,
           self.stateLock.lock()
           let isVidPrev = self.isVideoModeSnapshot
           self.stateLock.unlock()
-          let ungradedMonitor = (!isLog && isCineLog && (!liveMetal || splitCmp))
+          let hasCreativeGrade = (look != nil) || !AppDelegate.isIdentityColorMatrix(matrix)
+          let ungradedMonitor = (!isLog && isCineLog)
             ? FilmEngine.applyCineLogCurve(to: ci)
             : ci
-          var displayImage = liveMetal
+          var displayImage = (liveMetal && hasCreativeGrade)
             ? Self.gradeLiveImage(
                 ci,
                 look: look,
