@@ -1,0 +1,12 @@
+workflow=Build CineLens iOS IPA sha=f1726b0f1611b90821e2e736e1b0bb6e237e26cf run=47594545294
+
+===== flutter/xcodebuild errors =====
+(no build-ios.log)
+
+===== build-ios.log (tail 400) =====
+(no build-ios.log)
+
+===== pack-ipa.log (tail 120) =====
+(no pack-ipa.log)
+
+===== build/ios tree =====
