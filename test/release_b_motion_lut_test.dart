@@ -11,7 +11,7 @@ void main() {
     const source = CinemaTonesPresetSource();
     final tones = source.getHollywoodTones();
 
-    test('CinemaCameraState Rilis B defaults enable 65-cubed LUT precision & dither', () {
+    test('CinemaCameraState defaults enable 65-cubed LUT precision with opt-in 8-bit dither', () {
       final state = CinemaCameraState(
         tones: tones,
         selectedTone: tones.first,
@@ -21,7 +21,7 @@ void main() {
       expect(state.bitrateTier, 'standard');
       expect(state.cineLogEnabled, isFalse);
       expect(state.lutPrecisionMaster, isTrue);
-      expect(state.lutDitherEnabled, isTrue);
+      expect(state.lutDitherEnabled, isFalse);
       expect(state.offSpeedFps, 0);
       expect(state.focusMarkerA, isNull);
       expect(state.focusMarkerB, isNull);
