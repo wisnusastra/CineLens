@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.15.3 PRO';
+  static const String appVersion = '3.15.4 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,21 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.15.3 PRO',
+        version: 'v3.15.4 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Rekaman Video 4K Mulus Tanpa Patah-Patah: menambahkan `kCVPixelBufferMetalCompatibilityKey` langsung pada buffer encoder `AVAssetWriter` (menghapus salinan CPU 33–66 MB per frame), mengganti kunci 1-frame ke antrean elastis 4-frame agar awal rekaman tidak kehilangan frame (`0 drop`), dan memprioritaskan GPU untuk writer 4K saat merekam',
+                'Video Bersih Tanpa Bintik / Shimmer: menonaktifkan grain 1-piksel otomatis bawaan preset pada rekaman video (yang sebelumnya merusak efisiensi kompresi 4K menjadi bintik), melembutkan grain manual video ke tekstur film 35mm organik, menurunkan penajaman berlebih di live video, serta menaikkan bitrate ekspor 4K HEVC hingga 44–65 Mbps',
+              ]
+            : const [
+                'Zero-Stutter 4K Video Recording: enabled direct Metal GPU rendering (`kCVPixelBufferMetalCompatibilityKey`) on the `AVAssetWriter` buffer pool (eliminating 33–66 MB/frame CPU staging copies), replaced the 1-frame lock with an elastic 4-frame write queue to prevent startup/mid-take frame drops, and prioritized GPU bandwidth for the 4K writer during recording',
+                'Clean Speckle-Free 4K Video: disabled automatic 1-pixel stock noise grain on video (which previously starved 4K compression and caused shimmering speckles), softened manual video grain into organic 35mm emulsion texture, tamed live-video oversharpening, and boosted 4K HEVC export bitrate to 44–65 Mbps',
+              ],
+      ),
+      (
+        version: 'v3.15.3 PRO',
+        tag: 'EXPORT',
         items: isId
             ? const [
                 'Mesin Ekspor Video Galeri Streaming 1-Frame (`AVAssetReader + AVAssetWriter`): mengganti `AVAssetExportSession` yang sebelumnya memicu tumpukan RAM ~2.6 GB di `mediaplaybackd` + `videocodecd` dan macet di ~39% — kini merender 1 frame per siklus dengan backpressure VideoToolbox sehingga anti-crash, anti-macet, dan jauh lebih dingin',

@@ -359,7 +359,7 @@ class CinemaCameraState {
     this.bitrateTier = 'standard',
     this.cineLogEnabled = false,
     this.lutPrecisionMaster = true,
-    this.lutDitherEnabled = true,
+    this.lutDitherEnabled = false,
     this.offSpeedFps = 0,
     this.focusMarkerA,
     this.focusMarkerB,

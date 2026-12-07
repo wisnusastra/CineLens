@@ -444,7 +444,7 @@ class CinemaCameraRepository {
       cineLog: prefs.getBool(AppConstants.prefCineLogEnabled) ?? false,
       lutPrecisionMaster:
           prefs.getBool(AppConstants.prefLutPrecisionMaster) ?? true,
-      lutDither: prefs.getBool(AppConstants.prefLutDitherEnabled) ?? true,
+      lutDither: prefs.getBool(AppConstants.prefLutDitherEnabled) ?? false,
       audioFormat: audioFormat,
       audioStereo: prefs.getBool(AppConstants.prefAudioStereo) ?? false,
       gyroflowEnabled:

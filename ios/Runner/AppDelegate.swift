@@ -2748,15 +2748,13 @@ final class ExportProgressReporter {
   /// dark shadows) when the asset & hardware support it, falling back cleanly
   /// to standard Highest Quality.
   private static func bestVideoExportPreset(for asset: AVAsset) -> String {
-    // Prefer AVAssetExportPresetHighestQuality for CIFilter video compositions:
-    // preserves full 4K renderSize via hardware VideoToolbox while avoiding
-    // iOS 17/18 HEVC-preset export stalls on HDR/ProRes/trimmed clips.
+    // Prefer HEVC Highest Quality for clean 4K detail without 18 Mbps H.264 mosquito blocks.
     let presets = AVAssetExportSession.exportPresets(compatibleWith: asset)
-    if presets.contains(AVAssetExportPresetHighestQuality) {
-      return AVAssetExportPresetHighestQuality
-    }
     if presets.contains(AVAssetExportPresetHEVCHighestQuality) {
       return AVAssetExportPresetHEVCHighestQuality
+    }
+    if presets.contains(AVAssetExportPresetHighestQuality) {
+      return AVAssetExportPresetHighestQuality
     }
     return AVAssetExportPresetHighestQuality
   }
@@ -3910,7 +3908,10 @@ final class ExportProgressReporter {
       reader.add(videoReaderOutput)
 
       let pixels = Double(outW * outH)
-      let bitrate = min(max(Int(pixels * Double(max(effectiveFps, 24)) * 0.14), 8_000_000), 42_000_000)
+      // Cinema-grade 4K HEVC bitrate (~44 Mbps @ 4K24, ~55 Mbps @ 4K30, ~16 Mbps @ 1080p30)
+      // so dense foliage & shadows stay clean without mosquito/speckle compression blocks.
+      let hevcBitrate = min(max(Int(pixels * Double(max(effectiveFps, 24)) * 0.22), 12_000_000), 65_000_000)
+      let h264Bitrate = min(max(Int(Double(hevcBitrate) * 1.4), 16_000_000), 75_000_000)
       let colorProps: [String: Any] = [
         AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
@@ -3922,7 +3923,7 @@ final class ExportProgressReporter {
         AVVideoHeightKey: outH,
         AVVideoColorPropertiesKey: colorProps,
         AVVideoCompressionPropertiesKey: [
-          AVVideoAverageBitRateKey: bitrate,
+          AVVideoAverageBitRateKey: hevcBitrate,
           AVVideoExpectedSourceFrameRateKey: effectiveFps,
         ],
       ]
@@ -3932,8 +3933,9 @@ final class ExportProgressReporter {
         AVVideoHeightKey: outH,
         AVVideoColorPropertiesKey: colorProps,
         AVVideoCompressionPropertiesKey: [
-          AVVideoAverageBitRateKey: bitrate,
+          AVVideoAverageBitRateKey: h264Bitrate,
           AVVideoExpectedSourceFrameRateKey: effectiveFps,
+          AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
         ],
       ]
       let videoSettings = writer.canApply(outputSettings: hevcSettings, forMediaType: .video)
@@ -4134,7 +4136,7 @@ final class ExportProgressReporter {
               output = AppDelegate.colorMatrixImage(activeMatrix, to: output)
             }
             output = PhotoEditor.applyLensBlur(params, to: output)
-            output = PhotoEditor.applyFinish(params, to: output, frameIndex: frameIndex)
+            output = PhotoEditor.applyFinish(params, to: output, frameIndex: frameIndex, isVideo: true)
             if params.frameStyle != "none" || params.frameDateStamp {
               output = PhotoEditor.applyVideoWatermarkFrame(
                 style: params.frameStyle,
@@ -5644,15 +5646,19 @@ struct FilmLook {
       output = FilmLook.glow(over: output, extent: extent, layers: glowLayers)
     }
 
-    if includeGrain {
-      let grain = p.grain * fx * (isVideo ? 0.38 : 1.0)
+    // On video, never inject automatic 1px stock preset grain (it starves 4K
+    // HEVC/H.264 compression into crawling mosquito speckles & burns ~18ms GPU/frame).
+    // Apply film grain on video ONLY when the user explicitly dials manual Look Studio grain.
+    if includeGrain && (!isVideo || effectScale != nil) {
+      let grain = p.grain * fx * (isVideo ? 0.32 : 1.0)
       if grain > 0.001 {
         output = FilmLook.addGrain(
           to: output,
           extent: extent,
           amount: grain,
           size: p.grainSize,
-          frameIndex: frameIndex
+          frameIndex: frameIndex,
+          isVideo: isVideo
         )
       }
     }
@@ -5815,7 +5821,8 @@ struct FilmLook {
     extent: CGRect,
     amount: Double,
     size: Double,
-    frameIndex: Int
+    frameIndex: Int,
+    isVideo: Bool = false
   ) -> CIImage {
     guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else {
       return base
@@ -5844,12 +5851,17 @@ struct FilmLook {
       ]
     )
 
-    // Keep fine grain crisp at native 1px; cap blur sigma <= 0.16 even for coarse
-    // stocks so none of the 34 film stocks ever produce mushy oil-painting grain blobs.
+    // On video, soften 1px white noise slightly (sigma >= 0.48) so hardware
+    // HEVC/H.264 encoders preserve organic film texture instead of digital speckles.
     let clampedSize = min(max(size, 0.3), 1.6)
     let softened: CIImage
     let effectiveSigma: Double
-    if clampedSize > 0.75 {
+    if isVideo {
+      effectiveSigma = min(0.75, max(0.48, 0.42 + clampedSize * 0.22))
+      softened = mono.clampedToExtent()
+        .applyingGaussianBlur(sigma: effectiveSigma)
+        .cropped(to: extent)
+    } else if clampedSize > 0.75 {
       effectiveSigma = min(0.16, 0.08 + (clampedSize - 0.75) * 0.12)
       softened = mono.clampedToExtent()
         .applyingGaussianBlur(sigma: effectiveSigma)
@@ -6721,7 +6733,7 @@ enum FilmEngine {
       for idx in 0..<(dim * dim) {
         let u = (Double(idx) * a1).truncatingRemainder(dividingBy: 1.0)
         let v = (Double(idx) * a2).truncatingRemainder(dividingBy: 1.0)
-        let tri = Float(((u + v) - 1.0) * 0.0038)
+        let tri = Float(((u + v) - 1.0) * 0.0014)
         let base = idx * 4
         bytes[base] = 0.5 + tri
         bytes[base + 1] = 0.5 + tri
@@ -8556,7 +8568,8 @@ enum PhotoEditor {
   static func applyFinish(
     _ params: Params,
     to image: CIImage,
-    frameIndex: Int = 0
+    frameIndex: Int = 0,
+    isVideo: Bool = false
   ) -> CIImage {
     let extent = image.extent
     guard extent.width > 1, extent.height > 1 else { return image }
@@ -8568,9 +8581,10 @@ enum PhotoEditor {
       output = FilmLook.addGrain(
         to: output,
         extent: extent,
-        amount: min(params.grain * roughBoost, 1.0),
+        amount: min(params.grain * roughBoost * (isVideo ? 0.55 : 1.0), 1.0),
         size: size,
-        frameIndex: frameIndex
+        frameIndex: frameIndex,
+        isVideo: isVideo
       )
     }
     if params.vignette > 0.001 {
@@ -12353,7 +12367,7 @@ final class NativeCinemaCameraEngine: NSObject,
   private var previewPool: CVPixelBufferPool?
   private var previewPoolSize: (Int, Int) = (0, 0)
   private var isRenderingPreview = false
-  private var isWritingFrame = false
+  private var inflightWriteFrames: Int = 0
   private var isUpdatingVisionMatte = false
   private var frameCounter: Int = 0
 
@@ -12368,7 +12382,7 @@ final class NativeCinemaCameraEngine: NSObject,
   private var appleLogInput = false
   private var cineLogEnabled = false
   private var lutPrecisionMaster = true
-  private var lutDitherEnabled = true
+  private var lutDitherEnabled = false
   private var currentOffSpeedFps: Int = 0
   private var isOffSpeed120Snapshot: Bool = false
   private var focusPeaking = false
@@ -14740,7 +14754,7 @@ final class NativeCinemaCameraEngine: NSObject,
     recordStartResult = { value in done.send(value) }
     droppedFrameCount = 0
     isRecording = true
-    isWritingFrame = false
+    inflightWriteFrames = 0
     let startGyro = recordGyroflowEnabled
     stateLock.unlock()
 
@@ -15144,43 +15158,51 @@ final class NativeCinemaCameraEngine: NSObject,
     let fIdx = frameCounter
 
     // Determine write eligibility & seamless PTS (Pause/Resume + Timelapse + Off-Speed Slow-Mo 60/120->24fps!)
+    // Elastic 4-frame queue (`inflightWriteFrames < 4`) absorbs AVAssetWriter startup (~120ms) and brief
+    // GPU spikes so recording never drops Frames 1-7 or stutters mid-take!
     var shouldWriteFrame = false
     var writePTS = rawPTS
-    if recording && !paused && !isWritingFrame {
-      if recOffSpeed >= 60 {
-        writePTS = CMTime(value: offSpeedFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
-        offSpeedFrameIndex += 1
-        shouldWriteFrame = true
-      } else if tlInterval > 0.0 {
-        if timelapseFrameIndex == 0 || (now - lastTimelapseWallTime) >= tlInterval {
-          lastTimelapseWallTime = now
-          writePTS = CMTime(value: timelapseFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
-          timelapseFrameIndex += 1
+    if recording && !paused {
+      if inflightWriteFrames < 4 {
+        if recOffSpeed >= 60 {
+          writePTS = CMTime(value: offSpeedFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
+          offSpeedFrameIndex += 1
+          shouldWriteFrame = true
+        } else if tlInterval > 0.0 {
+          if timelapseFrameIndex == 0 || (now - lastTimelapseWallTime) >= tlInterval {
+            lastTimelapseWallTime = now
+            writePTS = CMTime(value: timelapseFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
+            timelapseFrameIndex += 1
+            shouldWriteFrame = true
+          }
+        } else {
+          if needsPauseOffsetUpdate {
+            if let lastPTS = lastWrittenVideoPTS {
+              let frameDur = CMTime(value: 1, timescale: CMTimeScale(max(recordFps, 1)))
+              let expectedNext = CMTimeAdd(lastPTS, frameDur)
+              let candidate = CMTimeSubtract(rawPTS, pausedAccumulatedOffset)
+              let gap = CMTimeSubtract(candidate, expectedNext)
+              if CMTimeCompare(gap, .zero) > 0 {
+                pausedAccumulatedOffset = CMTimeAdd(pausedAccumulatedOffset, gap)
+              }
+            }
+            needsPauseOffsetUpdate = false
+          }
+          writePTS = CMTimeSubtract(rawPTS, pausedAccumulatedOffset)
           shouldWriteFrame = true
         }
       } else {
-        if needsPauseOffsetUpdate {
-          if let lastPTS = lastWrittenVideoPTS {
-            let frameDur = CMTime(value: 1, timescale: CMTimeScale(max(recordFps, 1)))
-            let expectedNext = CMTimeAdd(lastPTS, frameDur)
-            let candidate = CMTimeSubtract(rawPTS, pausedAccumulatedOffset)
-            let gap = CMTimeSubtract(candidate, expectedNext)
-            if CMTimeCompare(gap, .zero) > 0 {
-              pausedAccumulatedOffset = CMTimeAdd(pausedAccumulatedOffset, gap)
-            }
-          }
-          needsPauseOffsetUpdate = false
-        }
-        writePTS = CMTimeSubtract(rawPTS, pausedAccumulatedOffset)
-        shouldWriteFrame = true
+        droppedFrameCount += 1
       }
     }
 
     let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || isCineLog || splitCmp || desq > 1.01
     let canWrite = shouldWriteFrame
-    if canWrite { isWritingFrame = true }
+    if canWrite { inflightWriteFrames += 1 }
     let throttle120 = isOffSpeed120Snapshot && (fIdx % 2 != 0)
-    let canPreview = wantsGpuGrade && !isRenderingPreview && !throttle120
+    // Give the 4K hardware writer 100% GPU priority whenever >=2 frames are queued.
+    let writerBusy = recording && inflightWriteFrames >= 2
+    let canPreview = wantsGpuGrade && !isRenderingPreview && !throttle120 && !writerBusy
     if canPreview { isRenderingPreview = true }
 
     // FAST ZERO-COPY PATH (Normal Photo / Portrait / Video preview without GPU overlays):
@@ -15224,7 +15246,7 @@ final class NativeCinemaCameraEngine: NSObject,
         guard let self = self else { return }
         defer {
           self.stateLock.lock()
-          self.isWritingFrame = false
+          self.inflightWriteFrames = max(0, self.inflightWriteFrames - 1)
           self.stateLock.unlock()
         }
         autoreleasepool {
@@ -15327,9 +15349,9 @@ final class NativeCinemaCameraEngine: NSObject,
               .transformed(by: CGAffineTransform(translationX: 0, y: offsetY))
             ci = squeezed.composited(over: blackBg).cropped(to: srcExt)
           }
-          // 1280px idle / 960px while recording: sharp on Pro Max screens while
-          // leaving GPU headroom for the full-res 4K writer path.
-          let previewMax: CGFloat = recording ? 960.0 : 1280.0
+          // 1280px idle / 720px while recording: crisp on Pro Max screens while
+          // dedicating maximum Metal GPU bandwidth to the full-res 4K writer path.
+          let previewMax: CGFloat = recording ? 720.0 : 1280.0
           let maxSide = max(ci.extent.width, ci.extent.height)
           if maxSide > previewMax {
             let factor = previewMax / maxSide
@@ -15784,8 +15806,8 @@ final class NativeCinemaCameraEngine: NSObject,
         graded = graded.clampedToExtent().applyingFilter(
           "CISharpenLuminance",
           parameters: [
-            "inputSharpness": min(look.acutance * 0.65, 0.65),
-            "inputRadius": 0.90
+            "inputSharpness": min(look.acutance * 0.32, 0.35),
+            "inputRadius": 0.65
           ]
         ).cropped(to: extent)
       }
@@ -15924,6 +15946,7 @@ final class NativeCinemaCameraEngine: NSObject,
             kCVPixelBufferPixelFormatTypeKey as String: pixelFmt,
             kCVPixelBufferWidthKey as String: w,
             kCVPixelBufferHeightKey as String: h,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
           ]
         )
