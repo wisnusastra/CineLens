@@ -16,7 +16,7 @@ class AboutScreen extends ConsumerWidget {
 
   static const String developerName = 'Wisnu Sastra Wijaya';
   static const String supportEmail = 'wisnusastra9@gmail.com';
-  static const String appVersion = '3.15.4 PRO';
+  static const String appVersion = '3.16.0 PRO';
 
   void _copyEmail(BuildContext context, AppStrings s) {
     Clipboard.setData(const ClipboardData(text: supportEmail));
@@ -50,8 +50,23 @@ class AboutScreen extends ConsumerWidget {
 
     final releases = <({String version, String tag, List<String> items})>[
       (
-        version: 'v3.15.4 PRO',
+        version: 'v3.16.0 PRO',
         tag: isId ? 'TERBARU' : 'LATEST',
+        items: isId
+            ? const [
+                'Preview adaptif dan laporan frame untuk setiap rekaman.',
+                '25 fps, shutter 180° dengan Auto ISO, stabilisasi AUTO, dan zoom bertahap saat merekam.',
+                'Input 10-bit bila tersedia, profil CineLog di editor, dan ekspor HEVC Main10.',
+              ]
+            : const [
+                'Adaptive preview and per-take frame diagnostics.',
+                '25 fps, 180° shutter with Auto ISO, AUTO stabilization and ramped zoom during recording.',
+                '10-bit input where supported, CineLog in the editor and HEVC Main10 export.',
+              ],
+      ),
+      (
+        version: 'v3.15.4 PRO',
+        tag: '4K',
         items: isId
             ? const [
                 'Rekaman Video 4K Mulus Tanpa Patah-Patah: menambahkan `kCVPixelBufferMetalCompatibilityKey` langsung pada buffer encoder `AVAssetWriter` (menghapus salinan CPU 33–66 MB per frame), mengganti kunci 1-frame ke antrean elastis 4-frame agar awal rekaman tidak kehilangan frame (`0 drop`), dan memprioritaskan GPU untuk writer 4K saat merekam',

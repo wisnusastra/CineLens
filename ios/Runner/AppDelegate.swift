@@ -710,7 +710,7 @@ final class ExportProgressReporter {
       case "nativeCameraSetAntiFlicker":
         let args = call.arguments as? [String: Any] ?? [:]
         let mode = (args["mode"] as? String) ?? "50hz"
-        self?.nativeEngine?.setAntiFlickerMode(mode)
+        self?.nativeEngine?.setAntiFlickerMode(mode, fixed: (args["fixedAngle"] as? Bool) ?? false)
         result(true)
 
       case "nativeCameraSetTorchLevel":
@@ -722,7 +722,7 @@ final class ExportProgressReporter {
       case "nativeCameraSetStabilizationMode":
         let args = call.arguments as? [String: Any] ?? [:]
         let mode = (args["mode"] as? String) ?? "standard"
-        self?.nativeEngine?.setStabilizationPreference(mode)
+        self?.nativeEngine?.setStabilizationPreference(mode, gyro: args["gyroflowEnabled"] as? Bool)
         result(true)
 
       case "nativeCameraSetGeometricDistortion":
@@ -790,12 +790,11 @@ final class ExportProgressReporter {
 
       case "nativeCameraStorageInfo":
         let freeMB = NativeCinemaCameraEngine.availableStorageMB()
-        let health = self?.nativeEngine?.currentHealthTelemetry() ?? (thermal: 0, dropped: 0)
-        result([
-          "freeMB": freeMB,
-          "thermalState": health.thermal,
-          "droppedFrames": health.dropped,
-        ])
+        if let engine = self?.nativeEngine {
+          engine.reportHealth(freeMB: Double(freeMB), result: result)
+        } else {
+          result(["freeMB": freeMB])
+        }
 
       case "extractVideoFrame":
         let args = call.arguments as? [String: Any] ?? [:]
@@ -1046,12 +1045,13 @@ final class ExportProgressReporter {
       "minISO": Double(format.minISO),
       "maxISO": Double(format.maxISO),
       "minShutterSeconds": CMTimeGetSeconds(format.minExposureDuration),
-      "maxShutterSeconds": CMTimeGetSeconds(format.maxExposureDuration),
+      "maxShutterSeconds": CMTimeGetSeconds(nativeEngine?.limitVideoShutter(format.maxExposureDuration)
+        ?? format.maxExposureDuration),
       "supportsAppleLog": supportsAppleLog,
       "supportsProRes": supportsProRes,
       "supports48MP": supports48MP,
       "supportsSlowMo120": supportsSlowMo120,
-      "supportsHevc10": true,
+      "supportsHevc10": NativeCinemaCameraEngine.hasMain10Encoder,
       "appleLogEnabled": appleLogEnabled,
     ]
   }
@@ -1131,7 +1131,8 @@ final class ExportProgressReporter {
 
       let format = device.activeFormat
       let minDuration = format.minExposureDuration
-      let maxDuration = format.maxExposureDuration
+      let maxDuration = self.nativeEngine?.limitVideoShutter(format.maxExposureDuration)
+      ?? format.maxExposureDuration
       let safeSeconds = seconds.isFinite ? max(seconds, 0.00001) : (1.0 / 50.0)
       let requestedTime = CMTime(seconds: safeSeconds, preferredTimescale: 1_000_000_000)
       let clampedDuration = CMTimeMaximum(minDuration, CMTimeMinimum(maxDuration, requestedTime))
@@ -1302,6 +1303,9 @@ final class ExportProgressReporter {
       if device.activeFormat.isVideoHDRSupported {
         device.automaticallyAdjustsVideoHDREnabled = false
         device.isVideoHDREnabled = false
+      }
+      guard enabled || device.activeFormat.supportedColorSpaces.contains(.sRGB) else {
+        throw NSError(domain: "CineLens", code: 5)
       }
       device.activeColorSpace = enabled ? .appleLog : .sRGB
       self.appleLogEnabled = device.activeColorSpace == .appleLog
@@ -3777,6 +3781,7 @@ final class ExportProgressReporter {
     AppDelegate.gradingContext.clearCaches()
     AppDelegate.videoExportContext.clearCaches()
 
+    let master = (args["master10"] as? Bool) ?? false
     let params = PhotoEditor.Params.from(args)
     let (filmLook, effectLook) = AppDelegate.editorLooks(args: args)
     let identity: [Double] = [
@@ -3891,7 +3896,7 @@ final class ExportProgressReporter {
       let videoReaderOutput = AVAssetReaderTrackOutput(
         track: videoTrack,
         outputSettings: [
-          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+          kCVPixelBufferPixelFormatTypeKey as String: master ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
         ]
       )
       videoReaderOutput.alwaysCopiesSampleData = false
@@ -3917,7 +3922,7 @@ final class ExportProgressReporter {
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
       ]
-      let hevcSettings: [String: Any] = [
+      var hevcSettings: [String: Any] = [
         AVVideoCodecKey: AVVideoCodecType.hevc.rawValue,
         AVVideoWidthKey: outW,
         AVVideoHeightKey: outH,
@@ -3927,6 +3932,17 @@ final class ExportProgressReporter {
           AVVideoExpectedSourceFrameRateKey: effectiveFps,
         ],
       ]
+      if master {
+        hevcSettings[AVVideoCompressionPropertiesKey] = [
+          AVVideoAverageBitRateKey: min(hevcBitrate * 3 / 2, 110_000_000),
+          AVVideoExpectedSourceFrameRateKey: effectiveFps,
+          AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String
+        ] as [String: Any]
+        guard writer.canApply(outputSettings: hevcSettings, forMediaType: .video) else {
+          done.send(FlutterError(code: "master_unsupported", message: "Main10 unavailable. Select SDR export.", details: nil))
+          return
+        }
+      }
       let h264Settings: [String: Any] = [
         AVVideoCodecKey: AVVideoCodecType.h264.rawValue,
         AVVideoWidthKey: outW,
@@ -3958,7 +3974,7 @@ final class ExportProgressReporter {
       let adaptor = AVAssetWriterInputPixelBufferAdaptor(
         assetWriterInput: videoWriterInput,
         sourcePixelBufferAttributes: [
-          kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+          kCVPixelBufferPixelFormatTypeKey as String: master ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA,
           kCVPixelBufferWidthKey as String: outW,
           kCVPixelBufferHeightKey as String: outH,
           kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -4079,7 +4095,7 @@ final class ExportProgressReporter {
       DispatchQueue.main.async { [weak self] in
         self?.activeEditorExportCancel = abortAll
       }
-      let exportCtx = AppDelegate.videoExportContext
+      let exportCtx = master ? AppDelegate.gradingContext : AppDelegate.videoExportContext
       let srgb = CGColorSpace(name: CGColorSpace.sRGB)
       let resTag = max(outW, outH) >= 3000 ? "4K" : "1080p"
 
@@ -4178,7 +4194,7 @@ final class ExportProgressReporter {
                 kCFAllocatorDefault,
                 outW,
                 outH,
-                kCVPixelFormatType_32BGRA,
+                master ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA,
                 [
                   kCVPixelBufferMetalCompatibilityKey as String: true,
                   kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
@@ -4193,7 +4209,16 @@ final class ExportProgressReporter {
               return
             }
 
-            exportCtx.render(opaqueFrame, to: pixelBuffer, bounds: targetRect, colorSpace: srgb)
+            if master {
+              let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) ?? srgb
+              exportCtx.render(opaqueFrame, to: pixelBuffer, bounds: targetRect, colorSpace: linear)
+              CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey,
+                                    kCVImageBufferTransferFunction_Linear, .shouldPropagate)
+              CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey,
+                                    kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            } else {
+              exportCtx.render(opaqueFrame, to: pixelBuffer, bounds: targetRect, colorSpace: srgb)
+            }
 
             if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
               state.setError(writer.error?.localizedDescription ?? "Encoder gagal menulis frame video.")
@@ -6496,7 +6521,9 @@ enum FilmEngine {
         skG = min(skG * lScale, 1.0)
         skB = min(skB * lScale, 1.0)
       }
-      let w = skinOrig * skinKeep
+      // Avoid lifting noise / tinting speculars while recovering skin.
+      let protection = smoothstep(0.035, 0.20, v0) * (1.0 - smoothstep(0.85, 1.0, v0))
+      let w = skinOrig * min(0.9, skinKeep * 1.12) * protection
       nr = nr * (1.0 - w) + skR * w
       ng = ng * (1.0 - w) + skG * w
       nb = nb * (1.0 - w) + skB * w
@@ -6530,7 +6557,15 @@ enum FilmEngine {
         for ri in 0..<n {
           let ru = Double(ri) / last
           let r = invExp.map { pow(ru, $0) } ?? ru
-          let film = filmColor(r: r, g: g, b: b, params: params)
+          var film = filmColor(r: r, g: g, b: b, params: params)
+          // Protect near-black detail inside the cached stock LUT. Leave
+          // imported LUTs, black-and-white stocks and true black untouched.
+          let peak = max(r, g, b)
+          if peak > 0 && peak < 0.18 && params.mono == nil && params.sat > 0.01 {
+            let mix = 0.16 * smoothstep(0, 0.05, peak) * (1 - smoothstep(0.05, 0.18, peak))
+            film = (film.0 + (r - film.0) * mix, film.1 + (g - film.1) * mix,
+                    film.2 + (b - film.2) * mix)
+          }
           values.append(Float(r + (film.0 - r) * intensity))
           values.append(Float(g + (film.1 - g) * intensity))
           values.append(Float(b + (film.2 - b) * intensity))
@@ -6597,10 +6632,7 @@ enum FilmEngine {
     return image
   }
 
-  /// CineLens Film-Log Encode (`Rec.709/sRGB -> CineLog`): lifts dark blacks to
-  /// ~0.095 IRE, holds 18% middle grey around 0.38 IRE, and rolls bright peaks into
-  /// a smooth logarithmic shoulder (~0.94 max) with gentle saturation preservation
-  /// so iPhone 14 Pro Max & non-Pro devices capture flexible Log-gradeable video.
+  /// App-specific, SDR-derived log curve. Invert it before any creative look.
   static func applyCineLogCurve(to image: CIImage) -> CIImage {
     cacheLock.lock()
     var cube = cineLogEncodeCubeCache
@@ -6686,12 +6718,12 @@ enum FilmEngine {
             let lr = max(0.0, y + (dr - y) * invSat)
             let lg = max(0.0, y + (dg - y) * invSat)
             let lb = max(0.0, y + (db - y) * invSat)
-            func roll(_ x: Double) -> Double {
-              linToSrgb(x / (1.0 + x * 0.22) * 1.12)
+            func restore(_ x: Double) -> Double {
+              linToSrgb(x)
             }
-            values.append(Float(min(max(roll(lr), 0.0), 1.0)))
-            values.append(Float(min(max(roll(lg), 0.0), 1.0)))
-            values.append(Float(min(max(roll(lb), 0.0), 1.0)))
+            values.append(Float(min(max(restore(lr), 0.0), 1.0)))
+            values.append(Float(min(max(restore(lg), 0.0), 1.0)))
+            values.append(Float(min(max(restore(lb), 0.0), 1.0)))
             values.append(1.0)
           }
         }
@@ -6785,26 +6817,24 @@ enum FilmEngine {
       let last = Double(n - 1)
       var values = [Float]()
       values.reserveCapacity(n * n * n * 4)
-      let knee = 0.54
+      let knee = 0.72
       for bi in 0..<n {
         for gi in 0..<n {
           for ri in 0..<n {
             var r = Double(ri) / last
             var g = Double(gi) / last
             var b = Double(bi) / last
-            func compress(_ c: Double) -> Double {
-              guard c > knee else { return c }
-              let over = c - knee
-              let span = 1.0 - knee
-              let k = 0.8 + s * 2.1
-              let rolled = knee + span * ((1.0 - exp(-k * over / span)) / (1.0 - exp(-k)))
-              return c + (rolled - c) * s
+            // A continuous shoulder on peak RGB preserves hue. The former
+            // per-channel normalized exponential lifted everything above the knee.
+            let peak = max(r, g, b)
+            if peak > knee {
+              let gain = MotionPolicy.shoulder(peak) / peak
+              r *= gain
+              g *= gain
+              b *= gain
             }
-            r = compress(r)
-            g = compress(g)
-            b = compress(b)
             let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
-            let desat = smoothstep(0.66, 1.0, y) * 0.42 * s
+            let desat = smoothstep(0.76, 0.98, y) * 0.18 * s
             r = y + (r - y) * (1.0 - desat)
             g = y + (g - y) * (1.0 - desat)
             b = y + (b - y) * (1.0 - desat)
@@ -8171,7 +8201,9 @@ enum PhotoEditor {
 
     // 0. Multi-Camera Log Input Transform (OpenFilm IDT: Apple Log, S-Log3,
     //    DJI D-Log M, Canon C-Log3, Fuji F-Log2 -> Rec.709 filmic working space).
-    if params.inputLogProfile != "rec709",
+    if params.inputLogProfile == "cinelog" {
+      output = FilmEngine.applyCineLogIDT(to: output)
+    } else if params.inputLogProfile != "rec709",
        let idtCube = logIdtCube(profile: params.inputLogProfile) {
       output = applyCube(idtCube, dimension: 33, to: output)
     }
@@ -12350,6 +12382,25 @@ final class NativeCinemaCameraEngine: NSObject,
   private var burstDelegate: ProcessZeroBurstDelegate?
 
   // Active configuration state (mutated on sessionQueue)
+  static let hasMain10Encoder: Bool = {
+    guard let writer = try? AVAssetWriter(outputURL: FileManager.default.temporaryDirectory
+      .appendingPathComponent(UUID().uuidString + ".mov"), fileType: .mov) else { return false }
+    defer { try? FileManager.default.removeItem(at: writer.outputURL) }
+    return writer.canApply(outputSettings: [
+      AVVideoCodecKey: AVVideoCodecType.hevc.rawValue,
+      AVVideoWidthKey: 1920, AVVideoHeightKey: 1080,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel as String
+      ]
+    ], forMediaType: .video)
+  }()
+
+  static func isTenBit(_ type: OSType) -> Bool {
+    type == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+      type == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+      type == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+  }
+
   private var currentMode: String = "photo"
   private var currentResolution: String = "maxSensor"
   private var currentFps: Int = 24
@@ -12424,7 +12475,42 @@ final class NativeCinemaCameraEngine: NSObject,
   private var gradingGeneration: Int = 0
 
   // Single-session AVAssetWriter video recording state (with Pause/Resume & Timelapse!)
-  private var isRecording = false
+  // Admission and group.enter() share stateLock with STOP. Every accepted
+  // sample keeps its original take alive until it has left the writer queue.
+  private final class Take {
+    let jobs = DispatchGroup()
+    var policy = MotionPolicy()
+    var counters: [String: Int] = [:]
+    var lastPTS: Double?
+    var maxInterval = 0.0
+    var look: FilmLook?
+    var matrix: [Double] = []
+    var appleLog = false
+    var dither = false
+    var flatApple = false
+    var inputBits = 8
+    var firstPTS: Double?
+    var previousPreview: Double?
+    var maxPreviewGap = 0.0
+    var profile = "rec709"
+    var frozen = false
+    var lastAccepted: CMTime?
+    func count(_ key: String) { counters[key, default: 0] += 1 }
+  }
+  private var take: Take?
+  private var isRecording: Bool { take?.policy.accepting == true }
+  private var lastPreviewAt = 0.0
+  private var lastScopeAt = 0.0
+  private var lastHealthCheck = 0.0
+  private var thermalPressure = false
+  private var lastTakeStats: [String: Any] = [:]
+  private var gradingReady = 0
+  private var activeSourceBits = 8
+  private var actualFrameRate = 0.0
+  private var cadenceBase = 0.0
+  private var cadenceFrames = 0
+  private var captureSize = (0, 0)
+  private var recordError: String?
   private var isRecordingPaused = false
   private var needsPauseOffsetUpdate = false
   private var pausedAccumulatedOffset: CMTime = .zero
@@ -12542,6 +12628,9 @@ final class NativeCinemaCameraEngine: NSObject,
   private var activeVideoOrientation: AVCaptureVideoOrientation = .portrait
 
   // v3.8 / v3.10.2 Anti-Flicker Shutter-Priority Auto-ISO & Video Highlight Protection
+  private var fixedAngle = false
+  private var gyroPreference = false
+  private var exposureLimited = false
   private var antiFlickerMode: String = "50hz"   // "50hz" | "60hz" | "off"
   private var isVideoModeSnapshot: Bool = false
   private var manualExposureActive: Bool = false
@@ -12591,11 +12680,16 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
+  func limitVideoShutter(_ duration: CMTime) -> CMTime {
+    guard currentMode == "video24fps" else { return duration }
+    return CMTimeMinimum(duration, CMTime(value: 1, timescale: CMTimeScale(max(currentFps, 1))))
+  }
+
   var isAntiFlickerEngaged: Bool {
     stateLock.lock()
     defer { stateLock.unlock() }
     return isVideoModeSnapshot
-      && antiFlickerMode != "off"
+      && (antiFlickerMode != "off" || fixedAngle)
       && !manualExposureActive
       && !aeAfLocked
   }
@@ -12845,7 +12939,8 @@ final class NativeCinemaCameraEngine: NSObject,
     stateLock.lock()
     let oldTid = textureId
     textureId = -1
-    isRecording = false
+    take?.policy.finish(success: false)
+    take = nil
     let activeWriter = recordWriter
     let activeUrl = recordURL
     recordWriter = nil
@@ -12963,6 +13058,10 @@ final class NativeCinemaCameraEngine: NSObject,
     let requestedLensId = args["lensId"] as? String
     let requestedZoom = (args["initialZoom"] as? NSNumber)?.doubleValue ?? 1.0
     let hiRes48MP = (args["hiRes48MP"] as? Bool) ?? currentHiRes48MP
+    stateLock.lock()
+    if let fixed = args["fixedAngle"] as? Bool { fixedAngle = fixed }
+    if let gyro = args["gyroflowEnabled"] as? Bool { gyroPreference = gyro }
+    stateLock.unlock()
     if let af = args["antiFlicker"] as? String {
       stateLock.lock()
       antiFlickerMode = (af == "60hz" || af == "off") ? af : "50hz"
@@ -13026,7 +13125,7 @@ final class NativeCinemaCameraEngine: NSObject,
            let vConn = self.videoOutput.connection(with: .video),
            vConn.isVideoStabilizationSupported {
           self.stateLock.lock()
-          let stabPref = self.stabilizationPreference
+          let stabPref = MotionPolicy.stabilization(self.stabilizationPreference, fps: self.currentFps, gyro: self.gyroPreference)
           self.stateLock.unlock()
           vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
             preference: stabPref,
@@ -13040,6 +13139,10 @@ final class NativeCinemaCameraEngine: NSObject,
       }
 
       self.session.beginConfiguration()
+      // Reset the prior format constraint before changing lens / preset.
+      if self.session.outputs.contains(self.videoOutput) {
+        self.videoOutput.videoSettings = [:]
+      }
       // Keep audio session under our control for External Mic + Volume Shutter
       self.session.automaticallyConfiguresApplicationAudioSession = false
 
@@ -13138,6 +13241,26 @@ final class NativeCinemaCameraEngine: NSObject,
           let supportsFps = fmt.videoSupportedFrameRateRanges.contains { Double(fps) >= $0.minFrameRate && Double(fps) <= $0.maxFrameRate }
           return matchesSize && supportsFps
         })
+      }
+      // Prefer a native 10-bit SDR format without sacrificing frame rate,
+      // aspect or resolution. Keep high-speed / Open Gate fallbacks intact.
+      if isVideo {
+        let chosen = customVideoFormat.map { CMVideoFormatDescriptionGetDimensions($0.formatDescription) }
+        let width: Int32 = chosen?.width ?? (resolution == "fullHD" ? 1920 : 3840)
+        let height: Int32 = chosen?.height ?? (resolution == "fullHD" ? 1080 : 2160)
+        let matches = targetDevice.formats.filter { f in
+          let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+          return size.width == width && size.height == height &&
+            f.supportedColorSpaces.contains(.sRGB) &&
+            Self.isTenBit(CMFormatDescriptionGetMediaSubType(f.formatDescription)) &&
+            f.videoSupportedFrameRateRanges.contains {
+              $0.minFrameRate <= Double(effectiveFps) && $0.maxFrameRate >= Double(effectiveFps)
+            }
+        }
+        if let best = matches.first(where: { fmt in
+          if #available(iOS 17.0, *) { return fmt.supportedColorSpaces.contains(.appleLog) }
+          return false
+        }) ?? matches.first { customVideoFormat = best }
       }
       if customVideoFormat != nil {
         if self.session.canSetSessionPreset(.inputPriority) {
@@ -13255,6 +13378,25 @@ final class NativeCinemaCameraEngine: NSObject,
         self.session.commitConfiguration()
       }
 
+      let sensorType = CMFormatDescriptionGetMediaSubType(targetDevice.activeFormat.formatDescription)
+      let available = self.videoOutput.availableVideoPixelFormatTypes
+      let preferred: [OSType] = [sensorType, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                                  kCVPixelFormatType_420YpCbCr10BiPlanarFullRange]
+      let tenBitType = preferred.first { Self.isTenBit($0) && available.contains($0) }
+      let outputType = (isVideo && Self.isTenBit(sensorType)) ? tenBitType : nil
+      let chosenType = outputType ?? kCVPixelFormatType_32BGRA
+      if available.contains(chosenType) {
+        self.videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: chosenType]
+      }
+      let ranges = targetDevice.activeFormat.videoSupportedFrameRateRanges
+      let rates = [effectiveFps, 30, 24, 25, 60]
+      if isVideo, let compatible = rates.first(where: { rate in
+        ranges.contains { Double(rate) >= $0.minFrameRate && Double(rate) <= $0.maxFrameRate }
+      }), compatible != effectiveFps {
+        effectiveFps = compatible
+        resolvedOffSpeed = 0
+      }
+
       // 8. Lock video frame rate, unconditionally disable Video HDR, Auto Low-Light Boost,
       //    and Global Tone Mapping (eliminating dark-room variable FPS & brightness pumping!),
       //    and engage smooth AF.
@@ -13263,6 +13405,10 @@ final class NativeCinemaCameraEngine: NSObject,
       let applyVideoDeviceLocks: () -> Void = {
         do {
           try targetDevice.lockForConfiguration()
+          if targetDevice.activeFormat.supportedColorSpaces.contains(.sRGB),
+             targetDevice.activeColorSpace != .sRGB {
+            targetDevice.activeColorSpace = .sRGB
+          }
           if targetDevice.activeFormat.isVideoHDRSupported {
             if targetDevice.automaticallyAdjustsVideoHDREnabled {
               targetDevice.automaticallyAdjustsVideoHDREnabled = false
@@ -13335,7 +13481,7 @@ final class NativeCinemaCameraEngine: NSObject,
          vConn.isVideoStabilizationSupported {
         if isVideo {
           self.stateLock.lock()
-          let stabPref = self.stabilizationPreference
+          let stabPref = MotionPolicy.stabilization(self.stabilizationPreference, fps: effectiveFps, gyro: self.gyroPreference)
           self.stateLock.unlock()
           vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
             preference: stabPref,
@@ -13374,6 +13520,14 @@ final class NativeCinemaCameraEngine: NSObject,
       self.previewHeight = ph > 10 ? ph : 1920
       self.currentMode = mode
       self.currentResolution = resolution
+      let actualDuration = CMTimeGetSeconds(targetDevice.activeVideoMinFrameDuration)
+      if isVideo, actualDuration.isFinite, actualDuration > 0 {
+        let observed = Int((1 / actualDuration).rounded())
+        if observed != effectiveFps && observed > 0 {
+          effectiveFps = observed
+          resolvedOffSpeed = 0
+        }
+      }
       self.currentFps = effectiveFps
       self.currentOffSpeedFps = resolvedOffSpeed
       self.currentPosition = position
@@ -13382,22 +13536,15 @@ final class NativeCinemaCameraEngine: NSObject,
       self.hasHardwareDepth = false
 
       self.stateLock.lock()
+      self.cadenceBase = 0
+      self.actualFrameRate = 0
+      self.activeSourceBits = outputType == nil ? 8 : 10
       self.isVideoModeSnapshot = isVideo
       self.isOffSpeed120Snapshot = (isVideo && resolvedOffSpeed >= 100)
       self.cinematicActive = false
       self.aeAfLocked = false
       self.latestDisparityBuffer = nil
       self.latestVisionMatte = nil
-      if self.isRecording && self.recordWriter == nil {
-        self.isRecording = false
-        let staleCb = self.recordStartResult
-        self.recordStartResult = nil
-        if let cb = staleCb {
-          DispatchQueue.main.async {
-            cb(FlutterError(code: "cancelled", message: "Session reconfigured.", details: nil))
-          }
-        }
-      }
       self.stateLock.unlock()
 
       // Engage or disengage 50Hz/60Hz Anti-Flicker Shutter-Priority Auto-ISO cleanly.
@@ -13432,6 +13579,7 @@ final class NativeCinemaCameraEngine: NSObject,
       "activeLensId": currentLensId ?? device.uniqueID,
       "hasHardwareDepth": hasHardwareDepth,
       "effectiveCaptureFps": currentFps,
+      "sourceBits": activeSourceBits,
       "effectiveOffSpeedFps": currentOffSpeedFps,
       "capabilities": caps,
     ]
@@ -13605,10 +13753,12 @@ final class NativeCinemaCameraEngine: NSObject,
 
   // MARK: - v3.8 Anti-Flicker 50Hz/60Hz Shutter-Priority Auto-ISO Controller
 
-  func setAntiFlickerMode(_ mode: String) {
+  func setAntiFlickerMode(_ mode: String, fixed: Bool) {
     let normalized = (mode == "60hz" || mode == "off") ? mode : "50hz"
     stateLock.lock()
     antiFlickerMode = normalized
+    fixedAngle = fixed
+    exposureLimited = false
     stateLock.unlock()
     sessionQueue.async { [weak self] in
       guard let self = self else { return }
@@ -13651,6 +13801,9 @@ final class NativeCinemaCameraEngine: NSObject,
   /// - 50Hz mains (Indonesia/EU/Asia): 1/25s (low-light 2 full cycles @ 24fps), 1/50s (172.8° default), 1/100s...
   /// - 60Hz mains (US/JP): 1/30s (low-light 2 full cycles @ 24/30fps), 1/60s, 1/120s...
   private func validAntiFlickerSteps(for device: AVCaptureDevice, mode: String) -> [(denom: Int32, sec: Double)] {
+    if mode == "angle" {
+      return [(Int32(max(currentFps, 1) * 2), MotionPolicy.shutter(fps: currentFps))]
+    }
     let denoms: [Int32] = (mode == "60hz")
       ? [30, 60, 120, 240, 480, 960, 1920, 3840, 7680, 15360, 30720]
       : [25, 50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600]
@@ -13669,7 +13822,7 @@ final class NativeCinemaCameraEngine: NSObject,
 
   private func syncAntiFlickerTimerOnSessionQueue(resetStep: Bool) {
     stateLock.lock()
-    let mode = antiFlickerMode
+    let mode = fixedAngle ? "angle" : antiFlickerMode
     let isManual = manualExposureActive
     let isLocked = aeAfLocked
     stateLock.unlock()
@@ -13733,9 +13886,10 @@ final class NativeCinemaCameraEngine: NSObject,
       return
     }
     stateLock.lock()
-    let mode = antiFlickerMode
+    let mode = fixedAngle ? "angle" : antiFlickerMode
     let isManual = manualExposureActive
     let isLocked = aeAfLocked
+    let rolling = isRecording
     stateLock.unlock()
     guard mode != "off", !isManual, !isLocked else {
       cancelAntiFlickerTimer()
@@ -13830,7 +13984,21 @@ final class NativeCinemaCameraEngine: NSObject,
       return
     }
 
-    // 2. Dual-Gear Anti-Flicker Auto-ISO Controller (v3.10.7):
+    if mode == "angle" {
+      let error = Double(device.exposureTargetOffset)
+      guard error.isFinite else { return }
+      let target = curISO * pow(2.0, -MotionPolicy.isoStep(error: error, recording: rolling))
+      let limited = (target < minISO || target > maxISO) && abs(error) > 0.35
+      stateLock.lock()
+      exposureLimited = limited
+      stateLock.unlock()
+      if abs(error) > 0.10 && abs(min(max(target, minISO), maxISO) - curISO) >= 1 {
+        commitCustomExposure(0, target)
+      }
+      return
+    }
+
+    // Large exposure jumps are reserved for initial acquisition.
     //    - FAST-ACQUIRE GEAR (|rawErrEV| >= 0.85 EV): instant multi-step shutter jump
     //      (e.g., walking indoor 1/25s -> sunny outdoor 1/3200s in <0.35s, ZERO white blowout!).
     //    - CINEMA-GLIDE GEAR (|rawErrEV| < 0.85 EV): EMA-filtered, wide-deadband damped
@@ -13840,7 +14008,7 @@ final class NativeCinemaCameraEngine: NSObject,
     guard rawErrEV.isFinite else { return }
     let userBiasBoosting = now < antiFlickerBiasBoostUntil
 
-    if abs(rawErrEV) >= 0.85 || (userBiasBoosting && abs(rawErrEV) >= 0.08) {
+    if !rolling && (abs(rawErrEV) >= 0.85 || (userBiasBoosting && abs(rawErrEV) >= 0.08)) {
       // Bypass EMA lag and jump directly to target EV (outdoor transition OR active user EV swipe)!
       antiFlickerEmaErrEV = rawErrEV
       antiFlickerEmaValid = true
@@ -13879,7 +14047,7 @@ final class NativeCinemaCameraEngine: NSObject,
     if abs(errEV) < deadband { return }
 
     // Smooth proportional damping (max 0.28 EV per settled cycle = zero-pump cinema glide!)
-    let correction = min(max(errEV * 0.22, -0.28), 0.28)
+    let correction = rolling ? MotionPolicy.isoStep(error: errEV, recording: true) : min(max(errEV * 0.22, -0.28), 0.28)
     var nextIdx = idx
     var nextISO = curISO * pow(2.0, -correction)
 
@@ -13971,9 +14139,10 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
-  func setStabilizationPreference(_ mode: String) {
-    let normalized = (mode == "off" || mode == "cinematic" || mode == "extended") ? mode : "standard"
+  func setStabilizationPreference(_ mode: String, gyro: Bool?) {
+    let normalized = (mode == "adaptive" || mode == "off" || mode == "cinematic" || mode == "extended") ? mode : "standard"
     stateLock.lock()
+    if let gyro = gyro { gyroPreference = gyro }
     stabilizationPreference = normalized
     stateLock.unlock()
     sessionQueue.async { [weak self] in
@@ -13982,8 +14151,11 @@ final class NativeCinemaCameraEngine: NSObject,
             let dev = self.activeDevice,
             let vConn = self.videoOutput.connection(with: .video),
             vConn.isVideoStabilizationSupported else { return }
+      self.stateLock.lock()
+      let useGyro = self.gyroPreference
+      self.stateLock.unlock()
       vConn.preferredVideoStabilizationMode = Self.resolveStabilizationMode(
-        preference: normalized,
+        preference: MotionPolicy.stabilization(normalized, fps: self.currentFps, gyro: useGyro),
         format: dev.activeFormat
       )
     }
@@ -14020,6 +14192,35 @@ final class NativeCinemaCameraEngine: NSObject,
         try dev.setTorchModeOn(level: Float(clamped))
         dev.unlockForConfiguration()
       } catch {}
+    }
+  }
+
+  private func takeStatsLocked(_ job: Take) -> [String: Any] {
+    return ["profile": job.profile, "codec": recordCodec, "bits": job.inputBits,
+            "width": recordSize.0, "height": recordSize.1, "playbackFps": recordFps,
+            "captureFps": currentFps, "measuredFps": actualFrameRate,
+            "maxFrameMs": job.maxInterval * 1000, "drops": droppedFrameCount,
+            "maxPreviewScheduleMs": job.maxPreviewGap * 1000,
+            "writtenSpan": (job.lastPTS ?? 0) - (job.firstPTS ?? 0),
+            "counters": job.counters]
+  }
+
+  func reportHealth(freeMB: Double, result: @escaping FlutterResult) {
+    sessionQueue.async { [self] in
+      let health = currentHealthTelemetry()
+      let stab = videoOutput.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? 0
+      let seconds = activeDevice.map { CMTimeGetSeconds($0.exposureDuration) } ?? 0
+      stateLock.lock()
+      let stats = take.map { takeStatsLocked($0) } ?? lastTakeStats
+      let data: [String: Any] = [
+        "freeMB": freeMB, "thermalState": health.thermal, "droppedFrames": health.dropped,
+        "stats": stats, "sourceBits": activeSourceBits, "measuredFps": actualFrameRate,
+        "stabilization": stab, "width": captureSize.0, "height": captureSize.1,
+        "angle": seconds.isFinite ? seconds * Double(currentFps) * 360 : 0,
+        "limited": fixedAngle && !manualExposureActive && exposureLimited
+      ]
+      stateLock.unlock()
+      DispatchQueue.main.async { result(data) }
     }
   }
 
@@ -14103,7 +14304,7 @@ final class NativeCinemaCameraEngine: NSObject,
           // Never override .custom exposure when Manual Exposure or 50Hz/60Hz Anti-Flicker is active!
           self.stateLock.lock()
           let keepCustom = self.manualExposureActive
-            || (self.currentMode == "video24fps" && self.antiFlickerMode != "off")
+            || (self.currentMode == "video24fps" && (self.antiFlickerMode != "off" || self.fixedAngle))
           self.aeAfLocked = false
           self.stateLock.unlock()
           if !keepCustom && device.isExposureModeSupported(.continuousAutoExposure) {
@@ -14150,7 +14351,7 @@ final class NativeCinemaCameraEngine: NSObject,
       self.stateLock.lock()
       self.aeAfLocked = locked
       let keepCustom = self.manualExposureActive
-        || (self.currentMode == "video24fps" && self.antiFlickerMode != "off")
+        || (self.currentMode == "video24fps" && (self.antiFlickerMode != "off" || self.fixedAngle))
       self.stateLock.unlock()
 
       if locked {
@@ -14202,7 +14403,7 @@ final class NativeCinemaCameraEngine: NSObject,
           self.stateLock.lock()
           let stillLocked = self.aeAfLocked
           let keepCustomNow = self.manualExposureActive
-            || (self.currentMode == "video24fps" && self.antiFlickerMode != "off")
+            || (self.currentMode == "video24fps" && (self.antiFlickerMode != "off" || self.fixedAngle))
           self.stateLock.unlock()
           guard stillLocked else { return }
           do {
@@ -14371,6 +14572,7 @@ final class NativeCinemaCameraEngine: NSObject,
         look = FilmEngine.effectsLook(fx)
       }
       activeLook = look
+      gradingReady = gen
       stateLock.unlock()
       return
     }
@@ -14399,6 +14601,7 @@ final class NativeCinemaCameraEngine: NSObject,
       self.stateLock.lock()
       if self.gradingGeneration == gen {
         self.activeLook = look
+        self.gradingReady = gen
       }
       self.stateLock.unlock()
     }
@@ -14704,18 +14907,26 @@ final class NativeCinemaCameraEngine: NSObject,
     let tlInterval = (args["timelapseInterval"] as? NSNumber)?.doubleValue ?? 0.0
 
     stateLock.lock()
-    if isRecording && recordWriter != nil {
+    guard take == nil else {
       stateLock.unlock()
-      result(FlutterError(code: "busy", message: "Recording already active.", details: nil))
+      result(FlutterError(code: "busy", message: "Previous take is still active.", details: nil))
       return
     }
-    // Self-heal any stale unstarted recording state instead of locking permanently.
-    if let staleCb = recordStartResult {
-      recordStartResult = nil
-      DispatchQueue.main.async {
-        staleCb(FlutterError(code: "cancelled", message: "Superseded.", details: nil))
-      }
+    if tlInterval == 0 && (offSpeed != currentOffSpeedFps || (offSpeed == 0 && fps != currentFps)) {
+      stateLock.unlock()
+      result(FlutterError(code: "fps_changed", message: "Frame rate changed. Select an available frame rate.", details: nil))
+      return
     }
+    let activeTake = Take()
+    activeTake.flatApple = appleLogInput && !burnLut
+    if activeTake.flatApple && (activeSourceBits != 10 || resolvedCodec == "hevc8" ||
+        frameAspectRatio > 0.1 || anamorphicDesqueeze > 1.01 || watermarkStyle != "none" || watermarkDateStamp) {
+      stateLock.unlock()
+      result(FlutterError(code: "apple_log_format", message: "Apple Log master requires 10-bit input, Main10 or ProRes, FULL frame and no watermark or desqueeze.", details: nil))
+      return
+    }
+    take = activeTake
+    recordError = nil
     let done = ReplyOnce(result)
     recordFps = max(fps, 1)
     recordBitrate = max(bitrate, 12_000_000)
@@ -14753,7 +14964,6 @@ final class NativeCinemaCameraEngine: NSObject,
     recordSize = (0, 0)
     recordStartResult = { value in done.send(value) }
     droppedFrameCount = 0
-    isRecording = true
     inflightWriteFrames = 0
     let startGyro = recordGyroflowEnabled
     stateLock.unlock()
@@ -14781,18 +14991,38 @@ final class NativeCinemaCameraEngine: NSObject,
     DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
       guard let self = self else { return }
       self.stateLock.lock()
-      let stuck = self.isRecording && self.recordWriter == nil
-      if stuck {
-        self.isRecording = false
-        self.recordStartResult = nil
-      }
+      let stuck = self.take === activeTake && activeTake.policy.phase == .starting
+      if stuck { self.failTakeLocked(activeTake, "No frame written within 3.5s.") }
       self.stateLock.unlock()
-      if stuck {
-        done.send(FlutterError(
-          code: "no_frames",
-          message: "Kamera belum mengirim frame video. Coba ulangi tekan rekam.",
-          details: nil
-        ))
+    }
+  }
+
+  // Called under stateLock. Block new starts until the old jobs and gyro are gone.
+  private func failTakeLocked(_ job: Take, _ message: String) {
+    guard take === job, job.policy.accepting else { return }
+    job.policy.finish(success: false)
+    recordError = message
+    let cb = recordStartResult
+    recordStartResult = nil
+    job.jobs.notify(queue: writerQueue) { [self] in
+      stateLock.lock()
+      let failed = recordWriter
+      recordWriter = nil
+      recordVideoInput = nil
+      recordAudioInput = nil
+      recordAdaptor = nil
+      stateLock.unlock()
+      if failed?.status == .writing { failed?.cancelWriting() }
+      finishGyroflowCapture(writeTo: nil, fps: recordFps)
+      stateLock.lock()
+      if take === job { take = nil }
+      stateLock.unlock()
+      DispatchQueue.main.async {
+        if let cb = cb {
+          cb(FlutterError(code: "write_failed", message: message, details: nil))
+        } else {
+          self.channel?.invokeMethod("nativeRecordingError", arguments: message)
+        }
       }
     }
   }
@@ -14829,8 +15059,13 @@ final class NativeCinemaCameraEngine: NSObject,
     appDelegate?.suppressVolumeShutter(for: 1.8)
     let done = ReplyOnce(result)
     stateLock.lock()
-    let active = isRecording
-    isRecording = false
+    guard let job = take, job.policy.accepting else {
+      let error = recordError ?? "No active take."
+      stateLock.unlock()
+      done.send(FlutterError(code: "not_recording", message: error, details: nil))
+      return
+    }
+    job.policy.drain()
     isRecordingPaused = false
     needsPauseOffsetUpdate = false
     recordProRes = false
@@ -14844,24 +15079,9 @@ final class NativeCinemaCameraEngine: NSObject,
     }
     stateLock.unlock()
 
-    // Guarantee stop NEVER hangs forever even if AVAssetWriter stalls on low disk.
-    DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
-      done.send(FlutterError(
-        code: "stop_timeout",
-        message: "Finalisasi video terlalu lama — rekaman dihentikan.",
-        details: nil
-      ))
-    }
-
-    // Drain writerQueue cleanly before finishing AVAssetWriter so the last frame
-    // is never clipped and finishWriting always succeeds!
-    writerQueue.async { [weak self] in
-      guard let self = self else {
-        DispatchQueue.main.async {
-          done.send(FlutterError(code: "deallocated", message: "Engine released.", details: nil))
-        }
-        return
-      }
+    // Closing admission precedes notify. Jobs that have not yet been
+    // dispatched but already hold a group slot are still included.
+    job.jobs.notify(queue: writerQueue) { [self] in
       self.stateLock.lock()
       let writer = self.recordWriter
       let vIn = self.recordVideoInput
@@ -14874,10 +15094,19 @@ final class NativeCinemaCameraEngine: NSObject,
       self.recordAudioInput = nil
       self.stateLock.unlock()
 
-      guard active, let writer = writer, writer.status == .writing, let url = url else {
+      guard let writer = writer, writer.status == .writing, let url = url,
+            self.lastWrittenVideoPTS != nil else {
+        if writer?.status == .writing { writer?.cancelWriting() }
+        self.stateLock.lock()
+        job.policy.finish(success: false)
+        let reason = writer?.error?.localizedDescription ?? "No recorded frames."
+        self.stateLock.unlock()
         self.finishGyroflowCapture(writeTo: nil, fps: fpsOut)
+        self.stateLock.lock()
+        self.take = nil
+        self.stateLock.unlock()
         DispatchQueue.main.async {
-          done.send(FlutterError(code: "not_recording", message: "No recorded frames.", details: nil))
+          done.send(FlutterError(code: "not_recording", message: reason, details: nil))
         }
         return
       }
@@ -14892,6 +15121,30 @@ final class NativeCinemaCameraEngine: NSObject,
           writeTo: writer.status == .completed ? saveGyroUrl : nil,
           fps: fpsOut
         )
+        self.stateLock.lock()
+        job.policy.finish(success: writer.status == .completed)
+        var stats = self.takeStatsLocked(job)
+        self.lastTakeStats = stats
+        self.take = nil
+        self.stateLock.unlock()
+        if writer.status == .completed {
+          let asset = AVURLAsset(url: url)
+          if let track = asset.tracks(withMediaType: .video).first {
+            let dimensions = track.naturalSize
+            stats["fileWidth"] = Int(dimensions.width)
+            stats["fileHeight"] = Int(dimensions.height)
+            stats["fileFps"] = track.nominalFrameRate
+            stats["hasAudio"] = !asset.tracks(withMediaType: .audio).isEmpty
+            if let desc = track.formatDescriptions.first {
+              let type = CMFormatDescriptionGetMediaSubType(desc as! CMFormatDescription)
+              let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: type >> $0) }
+              stats["fileCodec"] = String(decoding: bytes, as: UTF8.self)
+            }
+          }
+        }
+        if let json = try? JSONSerialization.data(withJSONObject: stats) {
+          try? json.write(to: url.deletingPathExtension().appendingPathExtension("capture.json"), options: .atomic)
+        }
         DispatchQueue.main.async {
           if writer.status == .completed {
             done.send(url.path)
@@ -15010,6 +15263,7 @@ final class NativeCinemaCameraEngine: NSObject,
     guard output === videoOutput else { return }
     stateLock.lock()
     if isRecording && !isRecordingPaused {
+      take?.count("cameraDrop")
       droppedFrameCount += 1
     }
     stateLock.unlock()
@@ -15051,20 +15305,23 @@ final class NativeCinemaCameraEngine: NSObject,
   private func handleAudioSample(_ sampleBuffer: CMSampleBuffer) {
     guard CMSampleBufferDataIsReady(sampleBuffer) else { return }
     stateLock.lock()
-    let rec = isRecording && !isRecordingPaused && timelapseInterval <= 0.0 && recordOffSpeedFps < 60 && !needsPauseOffsetUpdate
+    guard let job = take, job.policy.accepting, !isRecordingPaused,
+          timelapseInterval <= 0.0, recordOffSpeedFps < 60, !needsPauseOffsetUpdate else {
+      stateLock.unlock()
+      return
+    }
+    let offset = pausedAccumulatedOffset
+    job.jobs.enter()
     stateLock.unlock()
-    guard rec else { return }
-
-    writerQueue.async { [weak self] in
-      guard let self = self else { return }
+    writerQueue.async { [self] in
+      defer { job.jobs.leave() }
       self.stateLock.lock()
       let writer = self.recordWriter
       let aIn = self.recordAudioInput
       let start = self.recordStartPTS
-      let offset = self.pausedAccumulatedOffset
-      let stillRec = self.isRecording && !self.isRecordingPaused && self.timelapseInterval <= 0.0 && self.recordOffSpeedFps < 60 && !self.needsPauseOffsetUpdate
+      let writable = self.take === job && job.policy.writable
       self.stateLock.unlock()
-      guard stillRec, let w = writer, w.status == .writing,
+      guard writable, let w = writer, w.status == .writing,
             let audioIn = aIn, let sPTS = start else { return }
       guard let adjusted = Self.shiftSampleBuffer(sampleBuffer, by: offset) else { return }
       let pts = CMSampleBufferGetPresentationTimeStamp(adjusted)
@@ -15077,6 +15334,11 @@ final class NativeCinemaCameraEngine: NSObject,
         self.lastWrittenAudioEndPTS = (dur.isValid && CMTimeCompare(dur, .zero) > 0)
           ? CMTimeAdd(pts, dur)
           : pts
+      } else {
+        self.stateLock.lock()
+        job.count("audioDrop")
+        if w.status == .failed { self.failTakeLocked(job, w.error?.localizedDescription ?? "Audio write failed") }
+        self.stateLock.unlock()
       }
     }
   }
@@ -15091,13 +15353,42 @@ final class NativeCinemaCameraEngine: NSObject,
     let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
     stateLock.lock()
+    let sourceType = CVPixelBufferGetPixelFormatType(srcBuffer)
+    let tenBit = Self.isTenBit(sourceType)
+    activeSourceBits = tenBit ? 10 : 8
+    captureSize = (CVPixelBufferGetWidth(srcBuffer), CVPixelBufferGetHeight(srcBuffer))
+    let seconds = CMTimeGetSeconds(rawPTS)
+    if seconds.isFinite {
+      if cadenceBase == 0 || seconds <= cadenceBase || seconds - cadenceBase > 2 {
+        cadenceBase = seconds
+        cadenceFrames = 0
+      } else {
+        cadenceFrames += 1
+        if seconds - cadenceBase >= 0.75 {
+          actualFrameRate = Double(cadenceFrames) / (seconds - cadenceBase)
+          cadenceBase = seconds
+          cadenceFrames = 0
+        }
+      }
+    }
+    let job = take
+    if let job = job, job.policy.accepting, !job.frozen, gradingReady == gradingGeneration {
+      job.look = activeLook
+      job.matrix = activeMatrix
+      job.appleLog = appleLogInput
+      job.dither = lutDitherEnabled
+      job.inputBits = activeSourceBits
+      job.profile = job.flatApple ? "apple_log" : (recordCineLog && !burnLutOnRecord ? "cinelog" : "rec709")
+      job.frozen = true
+    }
     let liveMetal = liveMetalEnabled
-    let look = activeLook
-    let matrix = activeMatrix
-    let isLog = appleLogInput
-    let isCineLog = cineLogEnabled
+    let frozen = job?.frozen == true && isRecording
+    let look = frozen ? job?.look : activeLook
+    let matrix = frozen ? (job?.matrix ?? activeMatrix) : activeMatrix
+    let isLog = frozen ? (job?.appleLog ?? false) : appleLogInput
+    let isCineLog = frozen ? recordCineLog : cineLogEnabled
     let recCineLog = recordCineLog
-    let ditherOn = lutDitherEnabled
+    let ditherOn = job?.dither ?? lutDitherEnabled
     let recOffSpeed = recordOffSpeedFps
     let rec16Bit = recordUse16Bit
     let peaking = focusPeaking
@@ -15158,11 +15449,10 @@ final class NativeCinemaCameraEngine: NSObject,
     let fIdx = frameCounter
 
     // Determine write eligibility & seamless PTS (Pause/Resume + Timelapse + Off-Speed Slow-Mo 60/120->24fps!)
-    // Elastic 4-frame queue (`inflightWriteFrames < 4`) absorbs AVAssetWriter startup (~120ms) and brief
-    // GPU spikes so recording never drops Frames 1-7 or stutters mid-take!
+    // A four-frame limit bounds retained camera buffers during short spikes.
     var shouldWriteFrame = false
     var writePTS = rawPTS
-    if recording && !paused {
+    if recording && !paused, let job = job, job.frozen {
       if inflightWriteFrames < 4 {
         if recOffSpeed >= 60 {
           writePTS = CMTime(value: offSpeedFrameIndex, timescale: CMTimeScale(max(recordFps, 1)))
@@ -15177,7 +15467,7 @@ final class NativeCinemaCameraEngine: NSObject,
           }
         } else {
           if needsPauseOffsetUpdate {
-            if let lastPTS = lastWrittenVideoPTS {
+            if let lastPTS = job.lastAccepted ?? lastWrittenVideoPTS {
               let frameDur = CMTime(value: 1, timescale: CMTimeScale(max(recordFps, 1)))
               let expectedNext = CMTimeAdd(lastPTS, frameDur)
               let candidate = CMTimeSubtract(rawPTS, pausedAccumulatedOffset)
@@ -15192,17 +15482,38 @@ final class NativeCinemaCameraEngine: NSObject,
           shouldWriteFrame = true
         }
       } else {
+        job.count("queueDrop")
         droppedFrameCount += 1
       }
     }
 
-    let wantsGpuGrade = liveMetal || cineOn || peaking || zebra || fColor || wantScope || isLog || isCineLog || splitCmp || desq > 1.01
+    // Flutter may only receive the directly supported 8-bit camera layout.
+    let wantsGpuGrade = sourceType != kCVPixelFormatType_32BGRA || liveMetal || cineOn ||
+      peaking || zebra || fColor || wantScope || isLog || isCineLog || splitCmp || desq > 1.01
     let canWrite = shouldWriteFrame
-    if canWrite { inflightWriteFrames += 1 }
-    let throttle120 = isOffSpeed120Snapshot && (fIdx % 2 != 0)
-    // Give the 4K hardware writer 100% GPU priority whenever >=2 frames are queued.
-    let writerBusy = recording && inflightWriteFrames >= 2
-    let canPreview = wantsGpuGrade && !isRenderingPreview && !throttle120 && !writerBusy
+    if canWrite, let job = job {
+      job.jobs.enter()
+      job.lastAccepted = writePTS
+      inflightWriteFrames += 1
+    }
+    if now - lastHealthCheck > 0.75 {
+      thermalPressure = ProcessInfo.processInfo.thermalState.rawValue >= 2
+      lastHealthCheck = now
+    }
+    let constrained = recording && (inflightWriteFrames >= 2 || thermalPressure)
+    let canPreview = wantsGpuGrade && !isRenderingPreview &&
+      MotionPolicy.previewDue(elapsed: now - lastPreviewAt,
+        backlog: recording ? inflightWriteFrames : 0,
+        hot: thermalPressure, highSpeed: isOffSpeed120Snapshot)
+    let drawScope = wantScope && canPreview && now - lastScopeAt >= (constrained ? 1.0 : 0.25)
+    if drawScope { lastScopeAt = now }
+    if canPreview { lastPreviewAt = now }
+    if recording, let job = job, canPreview || !wantsGpuGrade {
+      if let prev = job.previousPreview { job.maxPreviewGap = max(job.maxPreviewGap, now - prev) }
+      job.previousPreview = now
+      job.count("previewScheduled")
+    }
+    if recording && wantsGpuGrade && !canPreview { job?.count("previewSkipped") }
     if canPreview { isRenderingPreview = true }
 
     // FAST ZERO-COPY PATH (Normal Photo / Portrait / Video preview without GPU overlays):
@@ -15241,15 +15552,22 @@ final class NativeCinemaCameraEngine: NSObject,
     let rawHostSeconds = CMTimeGetSeconds(rawPTS)
 
     // 1. Async Single-Session Video Writer (16-bit RGBAh Main10/ProRes or 8-bit HEVC + Dither)
-    if canWrite {
-      writerQueue.async { [weak self] in
-        guard let self = self else { return }
+    if canWrite, let job = job {
+      let look = job.look
+      let matrix = job.matrix
+      let isLog = job.appleLog
+      writerQueue.async { [self] in
         defer {
           self.stateLock.lock()
           self.inflightWriteFrames = max(0, self.inflightWriteFrames - 1)
           self.stateLock.unlock()
+          job.jobs.leave()
         }
         autoreleasepool {
+          if job.flatApple {
+            self.writeVideoFrame(rawCI, pts: pts, hostUptime: rawHostSeconds, job: job, original: srcBuffer)
+            return
+          }
           var fullCI = rawCI
           if fullCI.extent.origin != .zero {
             fullCI = fullCI.transformed(
@@ -15267,21 +15585,8 @@ final class NativeCinemaCameraEngine: NSObject,
               visionRackMix: curVisMix
             )
           }
-          let hasColorLutRec = (look?.usesCube == true) || !AppDelegate.isIdentityColorMatrix(matrix)
-          if recCineLog && !isLog && (!burnLut || !hasColorLutRec) {
-            // Monitor-Only LUT (MON LUT) + CineLog, or CineLog + STANDARD tone:
-            // write flat logarithmic 10-bit master (preserving optional optical effects only when burnLut is on).
+          if recCineLog && !isLog && !burnLut {
             fullCI = FilmEngine.applyCineLogCurve(to: fullCI)
-            if burnLut, let fxLook = look, !fxLook.usesCube {
-              fullCI = Self.gradeLiveImage(
-                fullCI,
-                look: fxLook,
-                matrix: matrix,
-                forPreview: false,
-                isVideo: true,
-                frameIndex: Int(fIdx)
-              )
-            }
           } else if burnLut {
             fullCI = Self.gradeLiveImage(
               fullCI,
@@ -15314,7 +15619,7 @@ final class NativeCinemaCameraEngine: NSObject,
               to: fullCI
             )
           }
-          self.writeVideoFrame(fullCI, pts: pts, hostUptime: rawHostSeconds)
+          self.writeVideoFrame(fullCI, pts: pts, hostUptime: rawHostSeconds, job: job)
         }
       }
     }
@@ -15351,7 +15656,7 @@ final class NativeCinemaCameraEngine: NSObject,
           }
           // 1280px idle / 720px while recording: crisp on Pro Max screens while
           // dedicating maximum Metal GPU bandwidth to the full-res 4K writer path.
-          let previewMax: CGFloat = recording ? 720.0 : 1280.0
+          let previewMax: CGFloat = constrained ? 512.0 : (recording ? 720.0 : 1280.0)
           let maxSide = max(ci.extent.width, ci.extent.height)
           if maxSide > previewMax {
             let factor = previewMax / maxSide
@@ -15388,15 +15693,20 @@ final class NativeCinemaCameraEngine: NSObject,
               look: look,
               matrix: matrix,
               forPreview: true,
-              isVideo: isVidPrev
+              isVideo: isVidPrev,
+              frameIndex: fIdx
             )
+          } else if liveMetal && recording && burnLut && !hasColorLut {
+            displayImage = Self.gradeLiveImage(ci, look: look, matrix: matrix,
+              forPreview: true, isVideo: true, frameIndex: fIdx)
           } else if liveMetal, let fxLook = look, !fxLook.usesCube {
             displayImage = Self.gradeLiveImage(
               ungradedMonitor,
               look: fxLook,
               matrix: matrix,
               forPreview: true,
-              isVideo: isVidPrev
+              isVideo: isVidPrev,
+              frameIndex: fIdx
             )
           } else {
             displayImage = ungradedMonitor
@@ -15512,7 +15822,12 @@ final class NativeCinemaCameraEngine: NSObject,
             ).cropped(to: extent)
           }
 
-          guard let outBuf = self.nextPreviewBuffer(width: w, height: h) else { return }
+          guard let outBuf = self.nextPreviewBuffer(width: w, height: h) else {
+            self.stateLock.lock()
+            job?.count("previewAllocation")
+            self.stateLock.unlock()
+            return
+          }
           let srgb = CGColorSpace(name: CGColorSpace.sRGB)
           Self.previewContext.render(
             displayImage,
@@ -15541,7 +15856,7 @@ final class NativeCinemaCameraEngine: NSObject,
             }
           }
 
-          if wantScope && (fIdx % 8 == 0) {
+          if drawScope {
             let scopes = PhotoEditor.computeScopes(for: displayImage)
             if !scopes.isEmpty {
               DispatchQueue.main.async { [weak self] in
@@ -15856,18 +16171,31 @@ final class NativeCinemaCameraEngine: NSObject,
     }
   }
 
-  private func writeVideoFrame(_ image: CIImage, pts: CMTime, hostUptime: Double) {
+  private func noteDropLocked(_ job: Take, _ reason: String) {
+    job.count(reason)
+    droppedFrameCount += 1
+    if let writer = recordWriter, writer.status == .failed || writer.status == .cancelled {
+      failTakeLocked(job, writer.error?.localizedDescription ?? "Video writer stopped")
+    }
+  }
+
+  private func writeVideoFrame(_ image: CIImage, pts: CMTime, hostUptime: Double,
+                               job: Take, original: CVPixelBuffer? = nil) {
     let ext = image.extent
     let w = max(2, Int(floor(ext.width / 2.0) * 2.0))
     let h = max(2, Int(floor(ext.height / 2.0) * 2.0))
 
     stateLock.lock()
-    guard isRecording else {
+    guard take === job, job.policy.writable else {
       stateLock.unlock()
       return
     }
     if recordWriter == nil, let url = recordURL {
       do {
+        // Writer setup is serial, but can take multiple frame intervals.
+        // Do not block delivery, preview or STOP on the shared state lock.
+        stateLock.unlock()
+        var audioIn: AVAssetWriterInput?
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let colorProps: [String: Any] = [
@@ -15924,22 +16252,33 @@ final class NativeCinemaCameraEngine: NSObject,
           }
         }
 
-        var (videoSettings, actual16Bit) = settingsFor(recordCodec)
+        let (requestedSettings, actual16Bit) = settingsFor(recordCodec)
+        var videoSettings = requestedSettings
+        if job.flatApple {
+          // No color conversion. Preserve the source color extensions on the
+          // sample buffer and let AVAssetWriter inherit its format description.
+          videoSettings.removeValue(forKey: AVVideoColorPropertiesKey)
+        }
         if !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
-          // Graceful device fallback: ProRes -> HEVC Main10 -> HEVC 8-bit
-          if recordCodec.hasPrefix("prores_") {
-            (videoSettings, actual16Bit) = settingsFor("hevc10")
-          }
-          if !writer.canApply(outputSettings: videoSettings, forMediaType: .video) {
-            (videoSettings, actual16Bit) = settingsFor("hevc8")
+          throw NSError(domain: "CineLens", code: -2, userInfo: [
+            NSLocalizedDescriptionKey: "Unsupported codec and size. Choose another video profile."
+          ])
+        }
+
+        var hint: CMVideoFormatDescription?
+        if let original = original {
+          guard Self.isTenBit(CVPixelBufferGetPixelFormatType(original)),
+                CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                  imageBuffer: original, formatDescriptionOut: &hint) == noErr else {
+            throw NSError(domain: "CineLens", code: -3)
           }
         }
-        recordUse16Bit = actual16Bit
-
-        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        let vIn = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings, sourceFormatHint: hint)
         vIn.expectsMediaDataInRealTime = true
-        if writer.canAdd(vIn) { writer.add(vIn) }
-        let pixelFmt = actual16Bit ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA
+        guard writer.canAdd(vIn) else { throw NSError(domain: "CineLens", code: -4) }
+        writer.add(vIn)
+        let pixelFmt = original.map { CVPixelBufferGetPixelFormatType($0) } ??
+          (actual16Bit ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
           assetWriterInput: vIn,
           sourcePixelBufferAttributes: [
@@ -15987,12 +16326,20 @@ final class NativeCinemaCameraEngine: NSObject,
             aIn.expectsMediaDataInRealTime = true
             if writer.canAdd(aIn) {
               writer.add(aIn)
-              recordAudioInput = aIn
+              audioIn = aIn
             }
           }
         }
         if writer.startWriting() {
           writer.startSession(atSourceTime: pts)
+          stateLock.lock()
+          guard take === job && job.policy.writable else {
+            stateLock.unlock()
+            writer.cancelWriting()
+            return
+          }
+          recordUse16Bit = actual16Bit
+          recordAudioInput = audioIn
           recordWriter = writer
           recordVideoInput = vIn
           recordAdaptor = adaptor
@@ -16003,40 +16350,49 @@ final class NativeCinemaCameraEngine: NSObject,
             gyroAnchorUptime = hostUptime
             gyroLock.unlock()
           }
-          let cb = recordStartResult
-          recordStartResult = nil
-          DispatchQueue.main.async { cb?(true) }
         } else {
           throw writer.error ?? NSError(domain: "CineLens", code: -1, userInfo: nil)
         }
       } catch {
-        isRecording = false
-        let cb = recordStartResult
-        recordStartResult = nil
-        DispatchQueue.main.async {
-          cb?(FlutterError(code: "writer_failed", message: error.localizedDescription, details: nil))
-        }
+        stateLock.lock()
+        failTakeLocked(job, error.localizedDescription)
         stateLock.unlock()
         return
       }
     }
 
-    guard let writer = recordWriter,
-          writer.status == .writing,
-          let vIn = recordVideoInput,
-          vIn.isReadyForMoreMediaData,
-          let adaptor = recordAdaptor,
-          let pool = adaptor.pixelBufferPool,
-          recordSize.0 == w, recordSize.1 == h else {
+    guard let writer = recordWriter, writer.status == .writing,
+          let vIn = recordVideoInput, let adaptor = recordAdaptor else {
+      noteDropLocked(job, "writerFailed")
+      stateLock.unlock()
+      return
+    }
+    guard recordSize.0 == w, recordSize.1 == h else {
+      noteDropLocked(job, "sizeChanged")
+      stateLock.unlock()
+      return
+    }
+    guard vIn.isReadyForMoreMediaData else {
+      noteDropLocked(job, "writerBusy")
       stateLock.unlock()
       return
     }
     let use16BitNow = recordUse16Bit
     stateLock.unlock()
 
+    if let original = original {
+      appendVideo(original, pts: pts, job: job)
+      return
+    }
     var dst: CVPixelBuffer?
-    guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst) == kCVReturnSuccess,
-          let pixelBuf = dst else { return }
+    guard let pool = adaptor.pixelBufferPool,
+          CVPixelBufferPoolCreatePixelBuffer(nil, pool, &dst) == kCVReturnSuccess,
+          let pixelBuf = dst else {
+      stateLock.lock()
+      noteDropLocked(job, "allocation")
+      stateLock.unlock()
+      return
+    }
     let bounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
     let opaqueFrame = image.cropped(to: bounds).settingAlphaOne(in: bounds)
     if use16BitNow {
@@ -16075,14 +16431,40 @@ final class NativeCinemaCameraEngine: NSObject,
       Self.videoWriterContext.render(opaqueFrame, to: pixelBuf, bounds: bounds, colorSpace: cs)
     }
 
+    appendVideo(pixelBuf, pts: pts, job: job)
+  }
+
+  private func appendVideo(_ buffer: CVPixelBuffer, pts: CMTime, job: Take) {
     stateLock.lock()
-    if isRecording, recordWriter?.status == .writing, recordVideoInput?.isReadyForMoreMediaData == true {
-      let monotonic = lastWrittenVideoPTS.map { CMTimeCompare(pts, $0) > 0 } ?? true
-      if monotonic, recordAdaptor?.append(pixelBuf, withPresentationTime: pts) == true {
-        lastWrittenVideoPTS = pts
-      }
+    defer { stateLock.unlock() }
+    guard take === job && job.policy.writable else { return }
+    guard pts.isNumeric, lastWrittenVideoPTS.map({ CMTimeCompare(pts, $0) > 0 }) ?? true else {
+      noteDropLocked(job, "timestamp")
+      return
     }
-    stateLock.unlock()
+    guard recordWriter?.status == .writing, recordVideoInput?.isReadyForMoreMediaData == true else {
+      noteDropLocked(job, "writerBusy")
+      return
+    }
+    guard recordAdaptor?.append(buffer, withPresentationTime: pts) == true else {
+      noteDropLocked(job, "append")
+      return
+    }
+    lastWrittenVideoPTS = pts
+    let seconds = CMTimeGetSeconds(pts)
+    if let last = job.lastPTS {
+      let delta = seconds - last
+      job.maxInterval = max(job.maxInterval, delta)
+      if delta > 1.5 / Double(recordFps) { job.count("ptsGaps") }
+    }
+    if job.firstPTS == nil { job.firstPTS = seconds }
+    job.lastPTS = seconds
+    job.count("written")
+    job.policy.firstWritten()
+    if let cb = recordStartResult {
+      recordStartResult = nil
+      DispatchQueue.main.async { cb(true) }
+    }
   }
 
   private func nextPreviewBuffer(width: Int, height: Int) -> CVPixelBuffer? {

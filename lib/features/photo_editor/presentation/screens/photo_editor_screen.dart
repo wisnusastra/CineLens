@@ -119,6 +119,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   static const List<({String id, String label})> _logProfiles =
       <({String id, String label})>[
     (id: 'rec709', label: 'Rec.709'),
+    (id: 'cinelog', label: 'CineLog'),
     (id: 'apple_log', label: 'Apple Log'),
     (id: 'sony_slog3', label: 'S-Log3'),
     (id: 'dji_dlogm', label: 'D-Log M'),
@@ -137,6 +138,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
   bool _matchingColor = false;
   bool _generatingMask = false;
   bool _exportingCube = false;
+  bool _master10 = false;
   bool _exporting = false;
   bool _showOriginal = false;
   bool _splitCompare = false;
@@ -360,6 +362,16 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
     try {
       final saved = await EditClipboardStore.loadMediaEdit(widget.args.path);
       var shouldRenderRestored = false;
+      if (_isVideo && saved == null && mounted) {
+        final info = await ref.read(cinemaCameraRepositoryProvider).captureInfo(widget.args.path);
+        if (!mounted) return;
+        final profile = info['profile'];
+        if (profile == 'cinelog' || profile == 'apple_log') {
+          _edit = _edit.copyWith(inputLogProfile: profile as String);
+          shouldRenderRestored = true;
+        }
+        _master10 = info['codec'] != null && info['codec'] != 'hevc8';
+      }
       if (saved != null) {
         if (!saved.isBakedOutput) {
           _activeSourcePath = widget.args.path;
@@ -1058,6 +1070,14 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
                 ],
               ),
             ),
+            if (_isVideo)
+              StatefulBuilder(builder: (_, update) => SwitchListTile(
+                dense: true,
+                title: const Text('HEVC Main10', style: TextStyle(color: AppTheme.textPrimary)),
+                subtitle: Text(_master10 ? '10-bit · Rec.709' : 'SDR · 8-bit'),
+                value: _master10,
+                onChanged: (value) => update(() => _master10 = value),
+              )),
             ListTile(
               dense: true,
               leading: const Icon(
@@ -1187,7 +1207,7 @@ class _PhotoEditorScreenState extends ConsumerState<PhotoEditorScreen> {
       if (_isVideo) {
         final path = await repository.exportVideo(
           path: _activeSourcePath,
-          payload: payload,
+          payload: {...payload, 'master10': _master10},
           fps: 0,
         );
         final media = await camera.storeVideo(

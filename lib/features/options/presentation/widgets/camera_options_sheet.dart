@@ -508,7 +508,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             color: AppTheme.cardDark,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: state.antiFlickerMode != 'off'
+              color: !state.is180ShutterLocked && state.antiFlickerMode != 'off'
                   ? AppTheme.cinemaAmber.withValues(alpha: 0.45)
                   : AppTheme.hairline,
             ),
@@ -530,8 +530,10 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      s.isId
-                          ? 'Kunci shutter anti-kedip LED + Auto-ISO halus'
+                      state.is180ShutterLocked
+                          ? '180° · Auto ISO'
+                          : s.isId
+                          ? 'Sinkronisasi lampu + Auto ISO'
                           : 'Flicker-free shutter lock + smooth Auto-ISO',
                       style: const TextStyle(
                         color: AppTheme.textSecondary,
@@ -569,7 +571,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
                             vertical: 5,
                           ),
                           decoration: BoxDecoration(
-                            color: state.antiFlickerMode == opt.$1
+                            color: !state.is180ShutterLocked && state.antiFlickerMode == opt.$1
                                 ? AppTheme.cinemaAmber
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(6),
@@ -577,7 +579,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
                           child: Text(
                             opt.$2,
                             style: AppTheme.monoStyle(
-                              color: state.antiFlickerMode == opt.$1
+                              color: !state.is180ShutterLocked && state.antiFlickerMode == opt.$1
                                   ? Colors.black
                                   : AppTheme.textSecondary,
                               fontSize: 9.5,
@@ -639,18 +641,17 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             ),
             _SwitchCardData(
               title: s.rule180,
-              subtitle: state.antiFlickerMode == '50hz'
-                  ? '1/${(1 / state.target180ShutterSeconds).round()}s · 50Hz'
-                  : '1/${(1 / state.target180ShutterSeconds).round()}s',
+              subtitle: '1/${state.acquisitionFps * 2}s · Auto ISO',
               active: state.is180ShutterLocked,
-              enabled: available,
+              enabled: available && state.captureMode.isVideo,
               onTap: notifier.toggle180DegreeShutter,
             ),
             if (caps.supportsAppleLog)
               _SwitchCardData(
                 title: s.appleLog,
-                subtitle: s.appleLogSub,
+                subtitle: state.appleLogEnabled ? state.recordingLookLabel : 'Main10 · FULL',
                 active: state.appleLogEnabled,
+                enabled: state.captureMode.isVideo && !state.isRecordingVideo,
                 onTap: () => notifier.setAppleLog(!state.appleLogEnabled),
               ),
             _SwitchCardData(
@@ -1297,6 +1298,7 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
         Row(
           children: [
             for (final (key, label) in [
+              ('adaptive', 'AUTO'),
               ('off', 'OFF'),
               ('standard', 'STD'),
               ('cinematic', 'CINE'),
@@ -1403,15 +1405,15 @@ class _CameraOptionsSheetState extends ConsumerState<CameraOptionsSheet> {
             _SwitchCardData(
               title: s.liveMetalLut,
               subtitle: s.liveMetalLutSub,
-              active: state.liveMetalEnabled,
-              enabled: !isBusy,
+              active: state.isGpuGradingActive,
+              enabled: !isBusy && !(state.captureMode.isVideo && state.hasRenderableLook),
               onTap: () => notifier.setLiveMetalEnabled(!state.liveMetalEnabled),
             ),
             _SwitchCardData(
               title: s.directLutRec,
-              subtitle: s.directLutRecSub,
+              subtitle: state.recordingLookLabel,
               active: state.directLutRecordingEnabled,
-              enabled: !isBusy,
+              enabled: !isBusy && !state.isProResVideoCodec,
               onTap: () => notifier
                   .setDirectLutRecordingEnabled(!state.directLutRecordingEnabled),
             ),

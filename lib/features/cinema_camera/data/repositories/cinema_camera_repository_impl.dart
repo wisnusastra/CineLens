@@ -385,7 +385,7 @@ class CinemaCameraRepository {
     final rawStab =
         prefs.getString(AppConstants.prefVideoStabilizationMode) ?? 'standard';
     final stabilizationMode =
-        (rawStab == 'off' || rawStab == 'cinematic' || rawStab == 'extended')
+        (rawStab == 'adaptive' || rawStab == 'off' || rawStab == 'cinematic' || rawStab == 'extended')
             ? rawStab
             : 'standard';
     final rawCodec = prefs.getString(AppConstants.prefVideoCodec) ?? 'hevc8';
@@ -418,7 +418,7 @@ class CinemaCameraRepository {
           prefs.getBool(AppConstants.prefHighlightMetering) ?? false,
       frameFormat: prefs.getString(AppConstants.prefFrameFormat),
       directLutRecording:
-          prefs.getBool(AppConstants.prefDirectLutRecording) ?? false,
+          prefs.getBool(AppConstants.prefDirectLutRecording) ?? true,
       liveMetalPreview:
           prefs.getBool(AppConstants.prefLiveMetalPreview) ?? true,
       antiFlickerMode: antiFlickerMode,
@@ -971,9 +971,14 @@ class CinemaCameraRepository {
     void Function(double progress)? onExportProgress,
     void Function(double? horizonDegrees, double? audioPeakDb)? onDopTelemetry,
     void Function(Map<String, dynamic> scope)? onLiveScope,
+    void Function(String message)? onRecordingError,
     VoidCallback? onHardwareShutter,
   }) {
     _videoChannel.setMethodCallHandler((call) async {
+      if (call.method == 'nativeRecordingError') {
+        onRecordingError?.call(call.arguments.toString());
+        return null;
+      }
       if (call.method == 'hardwareShutterPressed') {
         onHardwareShutter?.call();
         return null;
@@ -1253,6 +1258,20 @@ class CinemaCameraRepository {
     return '${mediaPath.substring(0, dot)}.gcsv';
   }
 
+  static String captureInfoPath(String path) {
+    final base = path.replaceFirst(RegExp(r'\.[^./\\]+$'), '');
+    return '$base.capture.json';
+  }
+
+  Future<Map<String, dynamic>> captureInfo(String path) async {
+    try {
+      final data = await File(captureInfoPath(path)).readAsString();
+      return jsonDecode(data) as Map<String, dynamic>;
+    } catch (_) {
+      return const {};
+    }
+  }
+
   Future<CapturedMedia> storeVideo({
     required String sourcePath,
     required String toneId,
@@ -1292,6 +1311,15 @@ class CinemaCameraRepository {
           }
         } else {
           await source.copy(target.path);
+        }
+        try {
+          final metadata = File(captureInfoPath(sourcePath));
+          if (await metadata.exists()) {
+            await metadata.copy(captureInfoPath(target.path));
+            if (isTempRec) await metadata.delete();
+          }
+        } catch (_) {
+          // A missing report must never prevent saving the movie.
         }
         // Carry over Gyroflow .gcsv IMU sidecar if recorded alongside the video.
         final srcGyro = File(gcsvSidecarPath(sourcePath));
@@ -1490,6 +1518,8 @@ class CinemaCameraRepository {
       try {
         final file = File(path);
         if (await file.exists()) await file.delete();
+        final report = File(captureInfoPath(path));
+        if (await report.exists()) await report.delete();
         final gcsv = File(gcsvSidecarPath(path));
         if (await gcsv.exists()) await gcsv.delete();
       } catch (_) {
@@ -1510,6 +1540,8 @@ class CinemaCameraRepository {
       try {
         final file = File(media.path);
         if (await file.exists()) await file.delete();
+        final report = File(captureInfoPath(media.path));
+        if (await report.exists()) await report.delete();
         final gcsv = File(gcsvSidecarPath(media.path));
         if (await gcsv.exists()) await gcsv.delete();
       } catch (_) {
@@ -1793,11 +1825,11 @@ class CinemaCameraRepository {
     } catch (_) {}
   }
 
-  Future<void> nativeCameraSetAntiFlicker(String mode) async {
+  Future<void> nativeCameraSetAntiFlicker(String mode, {bool fixedAngle = false}) async {
     try {
       await _videoChannel.invokeMethod<bool>(
         'nativeCameraSetAntiFlicker',
-        <String, dynamic>{'mode': mode},
+        <String, dynamic>{'mode': mode, 'fixedAngle': fixedAngle},
       );
     } catch (_) {}
   }
@@ -1811,11 +1843,11 @@ class CinemaCameraRepository {
     } catch (_) {}
   }
 
-  Future<void> nativeCameraSetStabilizationMode(String mode) async {
+  Future<void> nativeCameraSetStabilizationMode(String mode, {bool? gyro}) async {
     try {
       await _videoChannel.invokeMethod<bool>(
         'nativeCameraSetStabilizationMode',
-        <String, dynamic>{'mode': mode},
+        <String, dynamic>{'mode': mode, 'gyroflowEnabled': gyro},
       );
     } catch (_) {}
   }
@@ -1888,7 +1920,7 @@ class CinemaCameraRepository {
     } catch (_) {}
   }
 
-  Future<({double freeMB, int thermalState, int droppedFrames})>
+  Future<({double freeMB, int thermalState, int droppedFrames, Map<Object?, Object?> data})>
       nativeCameraHealthInfo() async {
     try {
       final raw = await _videoChannel.invokeMapMethod<Object?, Object?>(
@@ -1897,10 +1929,11 @@ class CinemaCameraRepository {
       return (
         freeMB: (raw?['freeMB'] as num?)?.toDouble() ?? 0.0,
         thermalState: (raw?['thermalState'] as num?)?.toInt() ?? 0,
+        data: raw ?? const <Object?, Object?>{},
         droppedFrames: (raw?['droppedFrames'] as num?)?.toInt() ?? 0,
       );
     } catch (_) {
-      return (freeMB: 0.0, thermalState: 0, droppedFrames: 0);
+      return (freeMB: 0.0, thermalState: 0, droppedFrames: 0, data: const <Object?, Object?>{});
     }
   }
 

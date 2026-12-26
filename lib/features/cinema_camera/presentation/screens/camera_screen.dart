@@ -24,6 +24,7 @@ import '../../../options/presentation/widgets/cinematic_viewfinder_overlay.dart'
 import '../../../photo_editor/presentation/widgets/watermark_frame_picker.dart';
 import '../providers/cinema_camera_provider.dart';
 import '../providers/cinema_camera_state.dart';
+import '../widgets/viewfinder_geometry.dart';
 import '../widgets/custom_tone_editor_sheet.dart';
 import '../widgets/dop_overlays.dart';
 import '../widgets/tone_selector_strip.dart';
@@ -614,7 +615,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         : (state.hiRes48MP ? '48MP' : state.resolution.label);
     final antiFlickerActive =
         isVideo && !state.manualExposureEnabled && state.antiFlickerMode != 'off';
-    final shutterText = state.manualExposureEnabled
+    final shutterText = state.is180ShutterLocked
+        ? state.shutterAngleLabel
+        : state.manualExposureEnabled
         ? state.shutterLabel
         : (antiFlickerActive ? '${state.antiFlickerLabel} AF' : 'AUTO');
     final isoText =
@@ -648,7 +651,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
               _TelemetryCell(
                 label: s.shutter,
                 value: shutterText,
-                accent: state.manualExposureEnabled || antiFlickerActive,
+                accent: state.manualExposureEnabled || antiFlickerActive || state.is180ShutterLocked,
                 onTap: () => _openDrawer(0, haptics),
               ),
               _TelemetryDivider(),
@@ -690,6 +693,16 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   }) {
     final isVideo = state.captureMode.isVideo;
     final hasLiveMetal = state.isGpuGradingActive;
+    final preview = state.previewSize;
+    final short = preview.shortestSide > 1 ? preview.shortestSide : 1080.0;
+    final long = preview.longestSide > 1 ? preview.longestSide : 1920.0;
+    final geometry = ViewfinderGeometry(
+      viewport: viewport,
+      sensor: isLandscape ? Size(long, short) : Size(short, long),
+      fit: state.captureMode.isVideo ? BoxFit.contain : BoxFit.cover,
+      desqueeze: state.anamorphicDesqueeze,
+      aspect: state.effectiveFrameAspectRatio,
+    );
 
     return Stack(
       fit: StackFit.expand,
@@ -697,7 +710,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         if (state.liveMetalTextureId != null)
           _buildInteractiveFeed(
             state: state,
-            viewport: viewport,
+            geometry: geometry,
             haptics: options.hapticFeedback,
             isLandscape: isLandscape,
             hasLiveMetal: hasLiveMetal,
@@ -742,7 +755,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
         if (state.effectiveFrameAspectRatio > 0.1)
           IgnorePointer(
             child: _FrameAspectMask(
-              aspectRatio: state.effectiveFrameAspectRatio,
+              aspectRatio: geometry.frame.width / geometry.frame.height,
               isLandscape: isLandscape,
             ),
           ),
@@ -1119,7 +1132,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
 
   Widget _buildInteractiveFeed({
     required CinemaCameraState state,
-    required Size viewport,
+    required ViewfinderGeometry geometry,
     required bool haptics,
     required bool isLandscape,
     required bool hasLiveMetal,
@@ -1132,17 +1145,13 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     final feedWidth = isLandscape ? longSide : shortSide;
     final feedHeight = isLandscape ? shortSide : longSide;
 
-    final isOpenGateVideo =
-        state.captureMode.isVideo && state.resolution.isOpenGate;
-
     final textureFeed = RepaintBoundary(
       child: ColoredBox(
         color: Colors.black,
         child: SizedBox.expand(
           child: FittedBox(
-            // Open Gate 4:3 uses BoxFit.contain so the full 4032x3024 sensor
-            // frame stays visible inside the viewfinder (matching Dual Guides).
-            fit: isOpenGateVideo ? BoxFit.contain : BoxFit.cover,
+            // Show the whole recorded video frame in every aspect.
+            fit: state.captureMode.isVideo ? BoxFit.contain : BoxFit.cover,
             child: SizedBox(
               width: feedWidth,
               height: feedHeight,
@@ -1156,9 +1165,9 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTapUp: (details) =>
-          _handleFocusTap(details.localPosition, viewport, haptics),
+          _handleFocusTap(details.localPosition, geometry, haptics),
       onLongPressStart: (details) =>
-          _handleAeAfLongPress(details.localPosition, viewport, haptics),
+          _handleAeAfLongPress(details.localPosition, geometry, haptics),
       onScaleStart: (details) {
         _scaleStartZoom = state.zoomLevel;
         _evDragAccumulator = state.exposureOffset;
@@ -1281,17 +1290,16 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
   ) {
     final hasDesqueeze = state.anamorphicDesqueeze > 1.02;
     final isTorchOn = state.flashMode == FlashMode.torch;
-    final isVideoBurnLut =
-        state.captureMode.isVideo && state.isBurnLutForVideoRecording;
     final chips = <String>[
       if (state.captureMode.isVideo && state.resolution.isOpenGate) '4:3 OG',
       if (state.captureMode.isVideo && state.slowMoLabel.isNotEmpty)
         state.slowMoLabel,
-      if (state.cineLogEnabled) 'CINE LOG',
-      if (hasLiveMetal && state.captureMode.isVideo)
-        isVideoBurnLut ? 'REC LUT' : 'MON LUT'
-      else if (hasLiveMetal)
-        'METAL',
+      if (state.captureMode.isVideo) state.recordingLookLabel
+      else if (hasLiveMetal) 'METAL',
+      if (state.isRecordingVideo && state.measuredFps > 0) '${state.measuredFps.toStringAsFixed(1)} FPS',
+      if (state.captureMode.isVideo && state.sourceBits == 8 && state.isTenBitVideoCodec) '8B IN',
+      if (state.captureMode.isVideo && state.exposureLimited) 'ISO LIMIT',
+      if (state.captureMode.isVideo && state.digitalZoom) 'DIGITAL',
       if (state.captureMode.isVideo &&
           state.videoCodecShortLabel.isNotEmpty)
         state.videoCodecShortLabel,
@@ -1302,14 +1310,7 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
           state.captureMode.isVideo &&
           state.remainingStorageLabel.isNotEmpty)
         '~${state.remainingStorageLabel}',
-      if (state.captureMode.isVideo && state.stabilizationMode == 'off')
-        'STAB OFF'
-      else if (state.captureMode.isVideo &&
-          state.stabilizationMode == 'cinematic')
-        'CINE STAB'
-      else if (state.captureMode.isVideo &&
-          state.stabilizationMode == 'extended')
-        'EXT STAB',
+      if (state.captureMode.isVideo) 'STAB ${state.stabilizationLabel}',
       if (state.hiRes48MP && state.captureMode.isPhoto) '48MP',
       if (state.processZeroEnabled && state.captureMode.isPhoto)
         state.saveDngRaw ? 'RAW+DNG' : 'RAW',
@@ -2582,26 +2583,24 @@ class _CameraScreenState extends ConsumerState<CameraScreen> {
 
   Future<void> _handleFocusTap(
     Offset localPosition,
-    Size viewport,
+    ViewfinderGeometry geometry,
     bool haptics,
   ) async {
-    if (viewport.isEmpty) return;
+    final point = geometry.normalized(localPosition);
+    if (point == null) return;
     if (haptics) HapticFeedback.selectionClick();
-    final dx = (localPosition.dx / viewport.width).clamp(0.0, 1.0);
-    final dy = (localPosition.dy / viewport.height).clamp(0.0, 1.0);
-    await _notifier.setFocusPoint(Offset(dx, dy), localPosition);
+    await _notifier.setFocusPoint(point, localPosition);
   }
 
   Future<void> _handleAeAfLongPress(
     Offset localPosition,
-    Size viewport,
+    ViewfinderGeometry geometry,
     bool haptics,
   ) async {
-    if (viewport.isEmpty) return;
+    final point = geometry.normalized(localPosition);
+    if (point == null) return;
     if (haptics) HapticFeedback.heavyImpact();
-    final dx = (localPosition.dx / viewport.width).clamp(0.0, 1.0);
-    final dy = (localPosition.dy / viewport.height).clamp(0.0, 1.0);
-    await _notifier.lockAeAf(Offset(dx, dy), localPosition);
+    await _notifier.lockAeAf(point, localPosition);
   }
 
   Future<void> _applyProfile(

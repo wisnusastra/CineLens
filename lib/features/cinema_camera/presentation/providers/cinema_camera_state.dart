@@ -61,6 +61,7 @@ enum CaptureResolution {
 /// 4K60 on older hardware) silently falls back instead of failing.
 enum CaptureFrameRate {
   fps24(24, '24', 'Cinema'),
+  fps25(25, '25', 'PAL'),
   fps30(30, '30', 'Standard'),
   fps60(60, '60', 'Smooth');
 
@@ -199,6 +200,12 @@ class CinemaCameraState {
   final double torchLevel;         // 0.1..1.0
   final bool openGateDualGuideEnabled;
   final int thermalState;          // 0=nominal, 1=fair, 2=serious, 3=critical
+  final bool fixedAngle;
+  final bool exposureLimited;
+  final int sourceBits;
+  final double measuredFps;
+  final double measuredAngle;
+  final bool digitalZoom;
   final int droppedFrames;
   final bool horizonLevelEnabled;
   final bool audioMeterEnabled;
@@ -316,7 +323,7 @@ class CinemaCameraState {
     this.previewWidth = 1080.0,
     this.previewHeight = 1920.0,
     this.hasHardwareDepth = false,
-    this.directLutRecordingEnabled = false,
+    this.directLutRecordingEnabled = true,
     this.focusPeakingEnabled = false,
     this.zebraEnabled = false,
     this.falseColorEnabled = false,
@@ -330,6 +337,12 @@ class CinemaCameraState {
     this.torchLevel = 1.0,
     this.openGateDualGuideEnabled = true,
     this.thermalState = 0,
+    this.fixedAngle = false,
+    this.exposureLimited = false,
+    this.sourceBits = 0,
+    this.measuredFps = 0,
+    this.measuredAngle = 0,
+    this.digitalZoom = false,
     this.droppedFrames = 0,
     this.horizonLevelEnabled = true,
     this.audioMeterEnabled = true,
@@ -399,23 +412,15 @@ class CinemaCameraState {
       ? frameFormat.aspectRatio
       : (isAnamorphicRatio ? 2.39 : 0.0);
 
-  /// Target shutter speed for the 180° cinema rule, snapped to pure 50Hz AC mains
-  /// harmonics (`1/50s` at 24/30fps, `1/100s` at 60fps) when 50Hz Anti-Flicker is
-  /// active so indoor LEDs in 50Hz countries never band even at 30/60fps!
-  double get target180ShutterSeconds {
-    if (antiFlickerMode == '50hz') {
-      if (frameRate.value <= 30) return 1.0 / 50.0;
-      if (frameRate.value <= 60) return 1.0 / 100.0;
-    }
-    return 1.0 / (frameRate.value * 2);
-  }
+  int get acquisitionFps => offSpeedFps >= 60 ? offSpeedFps : frameRate.value;
 
-  /// True when the shutter speed is locked to the 180° (or 172.8° 50Hz) cinema rule.
-  bool get is180ShutterLocked {
-    if (!manualExposureEnabled || shutterSeconds <= 0) return false;
-    final target = target180ShutterSeconds;
-    return (shutterSeconds - target).abs() < target * 0.08;
-  }
+  double get target180ShutterSeconds => 0.5 / acquisitionFps;
+
+  bool get is180ShutterLocked => fixedAngle && !manualExposureEnabled && captureMode.isVideo;
+
+  String get shutterAngleLabel => measuredAngle > 0
+      ? '${measuredAngle.round()}°'
+      : '180°';
 
   String get antiFlickerLabel => switch (antiFlickerMode) {
         '60hz' => '60Hz',
@@ -451,7 +456,7 @@ class CinemaCameraState {
   /// Human readable stabilisation mode, e.g. `CINEMATIC`.
   String get stabilizationLabel {
     if (!videoStabilizationActive) return 'OFF';
-    return videoStabilizationMode == 2 ? 'CINEMATIC' : 'STANDARD';
+    return videoStabilizationMode >= 3 ? 'EXT' : (videoStabilizationMode == 2 ? 'CINE' : 'STD');
   }
 
   /// Shutter speed as photographers read it: `1/48`, or `0.5s` when slow.
@@ -488,7 +493,8 @@ class CinemaCameraState {
   /// True when the native Metal GPU texture already has color grading or log monitor
   /// transform baked into the preview pixels (so Dart skips `ColorFiltered`).
   bool get isGpuGradingActive =>
-      liveMetalEnabled || splitCompareEnabled || cineLogEnabled;
+      liveMetalEnabled || splitCompareEnabled || cineLogEnabled || appleLogEnabled ||
+      (captureMode.isVideo && hasRenderableLook);
 
   bool get isTimelapseArmed => captureMode.isVideo && timelapseInterval > 0.0;
 
@@ -501,13 +507,15 @@ class CinemaCameraState {
   /// Single source of truth for whether the active video stream burns the Film LUT
   /// into the recorded `.mov` (`REC LUT`) vs monitoring only (`MON LUT`).
   bool get isBurnLutForVideoRecording {
-    if (cineLogEnabled) {
-      return directLutRecordingEnabled && hasRenderableLook;
-    }
-    if (isProResVideoCodec) {
-      return bakeLookIntoProRes && hasRenderableLook;
-    }
-    return directLutRecordingEnabled || hasRenderableLook;
+    if (isProResVideoCodec) return bakeLookIntoProRes && hasRenderableLook;
+    return directLutRecordingEnabled && hasRenderableLook;
+  }
+
+  String get recordingLookLabel {
+    if (isBurnLutForVideoRecording) return '709 + LOOK';
+    if (appleLogEnabled) return 'APPLE LOG';
+    if (cineLogEnabled) return 'CINELOG';
+    return '709 CLEAN';
   }
 
   String get slowMoLabel => offSpeedFps >= 120
@@ -668,6 +676,12 @@ class CinemaCameraState {
     double? torchLevel,
     bool? openGateDualGuideEnabled,
     int? thermalState,
+    bool? fixedAngle,
+    bool? exposureLimited,
+    int? sourceBits,
+    double? measuredFps,
+    double? measuredAngle,
+    bool? digitalZoom,
     int? droppedFrames,
     bool? horizonLevelEnabled,
     bool? audioMeterEnabled,
@@ -800,6 +814,12 @@ class CinemaCameraState {
       openGateDualGuideEnabled:
           openGateDualGuideEnabled ?? this.openGateDualGuideEnabled,
       thermalState: thermalState ?? this.thermalState,
+      fixedAngle: fixedAngle ?? this.fixedAngle,
+      exposureLimited: exposureLimited ?? this.exposureLimited,
+      sourceBits: sourceBits ?? this.sourceBits,
+      measuredFps: measuredFps ?? this.measuredFps,
+      measuredAngle: measuredAngle ?? this.measuredAngle,
+      digitalZoom: digitalZoom ?? this.digitalZoom,
       droppedFrames: droppedFrames ?? this.droppedFrames,
       horizonLevelEnabled: horizonLevelEnabled ?? this.horizonLevelEnabled,
       audioMeterEnabled: audioMeterEnabled ?? this.audioMeterEnabled,

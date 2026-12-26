@@ -118,6 +118,13 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       onDopTelemetry: _handleDopTelemetry,
       onLiveScope: _handleLiveScope,
       onHardwareShutter: _handleHardwareShutter,
+      onRecordingError: (message) {
+        if (_disposed || !_nativeRecording) return;
+        _nativeRecording = false;
+        _recordingTimer?.cancel();
+        _writeRecordingStopped();
+        _setProError(message);
+      },
     );
 
     // Load all local preferences in parallel for instant cold-launch camera boot
@@ -175,6 +182,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       'hiRes48MP': proImaging.hiRes48MP,
       'antiFlicker': proImaging.antiFlickerMode,
       'stabilizationMode': proImaging.stabilizationMode,
+      'gyroflowEnabled': proImaging.gyroflowEnabled,
       'geometricDistortion': proImaging.geometricDistortion,
       'grading': <String, dynamic>{
         'liveMetal': proImaging.liveMetalPreview,
@@ -447,7 +455,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final spec2 = '$activeLensLabel · $shortTone';
     final hasDraft = s.liveDraftParameters != null;
     return <String, dynamic>{
-      'liveMetal': s.liveMetalEnabled || s.splitCompareEnabled,
+      'liveMetal': s.liveMetalEnabled || s.splitCompareEnabled ||
+          (s.captureMode.isVideo && s.hasRenderableLook),
       'matrix': s.captureColorMatrix,
       'toneId': (hasDraft || s.selectedTone.isCustom) ? null : s.selectedTone.id,
       'intensity': s.intensity,
@@ -595,7 +604,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       return;
     }
 
-    state = AsyncData(current.copyWith(manualExposureEnabled: enabled));
+    if (current.fixedAngle) {
+      await ref.read(cinemaCameraRepositoryProvider).nativeCameraSetAntiFlicker(current.antiFlickerMode);
+      if (_disposed) return;
+    }
+    state = AsyncData(current.copyWith(manualExposureEnabled: enabled, fixedAngle: false, exposureLimited: false));
     if (!enabled) {
       await _runProAction(
         () => ref.read(cinemaCameraRepositoryProvider).setAutoExposure(),
@@ -627,8 +640,13 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         .toDouble();
     if (nextShutter == current.shutterSeconds && nextIso == current.iso) return;
 
+    if (current.fixedAngle) {
+      unawaited(ref.read(cinemaCameraRepositoryProvider).nativeCameraSetAntiFlicker(current.antiFlickerMode));
+    }
     state = AsyncData(
       current.copyWith(
+        fixedAngle: false,
+        exposureLimited: false,
         manualExposureEnabled: true,
         shutterSeconds: nextShutter,
         iso: nextIso,
@@ -801,7 +819,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   Future<void> setAppleLog(bool enabled) async {
     final current = state.valueOrNull;
-    if (current == null) return;
+    if (current == null || _nativeRecording || current.isRecordingVideo) return;
     if (enabled && !current.proCapabilities.supportsAppleLog) {
       _setProError(AppStrings.tSys(
         'Apple Log is not supported on this device.',
@@ -817,6 +835,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       final latest = state.valueOrNull ?? current;
       final next = latest.copyWith(
         appleLogEnabled: applied,
+        videoCodec: applied && latest.videoCodec == 'hevc8' ? 'hevc10' : latest.videoCodec,
+        directLutRecordingEnabled: applied ? false : latest.directLutRecordingEnabled,
         cineLogEnabled: applied ? false : latest.cineLogEnabled,
       );
       state = AsyncData(next);
@@ -886,7 +906,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   /// immediately on Metal preview while debouncing SharedPreferences disk I/O.
   void setFilmLook(FilmLook look) {
     final current = state.valueOrNull;
-    if (current == null) return;
+    if (current == null || _nativeRecording || current.isRecordingVideo) return;
     final next = current.copyWith(filmLook: look);
     state = AsyncData(next);
     _syncLiveMetalIfActive(next);
@@ -1015,12 +1035,13 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null || current.isRecordingVideo) return;
     final normalized =
-        (mode == 'off' || mode == 'cinematic' || mode == 'extended')
+        (mode == 'adaptive' || mode == 'off' || mode == 'cinematic' || mode == 'extended')
             ? mode
             : 'standard';
     state = AsyncData(current.copyWith(stabilizationMode: normalized));
     final repo = ref.read(cinemaCameraRepositoryProvider);
-    unawaited(repo.nativeCameraSetStabilizationMode(normalized));
+    unawaited(repo.nativeCameraSetStabilizationMode(normalized, gyro: current.gyroflowEnabled)
+        .then((_) => _refreshAfterConfiguration()));
     unawaited(repo.saveStabilizationMode(normalized));
   }
 
@@ -1177,6 +1198,11 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null || current.isRecordingVideo) return;
     state = AsyncData(current.copyWith(gyroflowEnabled: enabled));
+    if (current.stabilizationMode == 'adaptive') {
+      unawaited(ref.read(cinemaCameraRepositoryProvider)
+          .nativeCameraSetStabilizationMode('adaptive', gyro: enabled)
+          .then((_) => _refreshAfterConfiguration()));
+    }
     unawaited(
       ref.read(cinemaCameraRepositoryProvider).saveGyroflowEnabled(enabled),
     );
@@ -1201,7 +1227,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       await setZoomLevel(clamped);
       return;
     }
-    state = AsyncData(current.copyWith(zoomLevel: clamped));
+    state = AsyncData(current.copyWith(zoomLevel: clamped, digitalZoom: clamped > 1.01));
     _lastAppliedZoom = clamped;
     await ref
         .read(cinemaCameraRepositoryProvider)
@@ -1439,45 +1465,32 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final current = state.valueOrNull;
     if (current == null) return;
     final normalized = (mode == '60hz' || mode == 'off') ? mode : '50hz';
-    if (current.antiFlickerMode == normalized) return;
+    if (current.antiFlickerMode == normalized && !current.fixedAngle) return;
 
     final repo = ref.read(cinemaCameraRepositoryProvider);
-    state = AsyncData(current.copyWith(antiFlickerMode: normalized));
+    state = AsyncData(current.copyWith(antiFlickerMode: normalized, fixedAngle: false, exposureLimited: false));
     await repo.nativeCameraSetAntiFlicker(normalized);
     unawaited(repo.saveAntiFlickerMode(normalized));
   }
 
-  /// Locks shutter to the 180° cinema rule (`1/50s` = 172.8° when shooting
-  /// 24fps under 50Hz AC mains to avoid LED flicker, or `1 / 2×fps`).
+  /// Lock motion blur to the acquisition rate while the device meters ISO.
   Future<void> toggle180DegreeShutter() async {
     final current = state.valueOrNull;
-    if (current == null) return;
-    if (!current.proCapabilities.available) {
-      _setProError('Kontrol shutter manual belum siap.');
-      return;
-    }
-
-    if (current.is180ShutterLocked) {
-      await setManualExposureEnabled(false);
-      return;
-    }
-
-    final targetShutter = current.target180ShutterSeconds.clamp(
-      current.proCapabilities.minShutterSeconds,
-      current.proCapabilities.maxShutterSeconds,
-    );
-    state = AsyncData(
-      current.copyWith(
-        manualExposureEnabled: true,
-        shutterSeconds: targetShutter,
-      ),
-    );
-    await _runProAction(
-      () => ref.read(cinemaCameraRepositoryProvider).setManualExposure(
-            shutterSeconds: targetShutter,
-            iso: current.iso,
-          ),
-    );
+    if (current == null || !current.proCapabilities.available || !current.captureMode.isVideo) return;
+    final repo = ref.read(cinemaCameraRepositoryProvider);
+    final fixed = !current.is180ShutterLocked;
+    if (current.isAeAfLocked) await unlockAeAf();
+    if (current.manualExposureEnabled) await setManualExposureEnabled(false);
+    if (_disposed) return;
+    state = AsyncData((state.valueOrNull ?? current).copyWith(
+      fixedAngle: fixed,
+      manualExposureEnabled: false,
+      measuredAngle: 0,
+      exposureLimited: false,
+      shutterSeconds: current.target180ShutterSeconds,
+    ));
+    await repo.nativeCameraSetAntiFlicker(current.antiFlickerMode, fixedAngle: fixed);
+    _refreshAfterConfiguration();
   }
 
   /// Handles tapping or long-pressing a focal-length pill (`13 · 24 · 35 · 48 · 77mm`).
@@ -1504,11 +1517,12 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     final isRecording =
         current.isRecordingVideo || _nativeRecording || _proResRecording;
 
+    if (isRecording && current.zoomRampSpeed >= 0.25) smoothRamp = true;
     if (!isRecording) {
       if (smoothRamp && targetBaseId == activeBaseId) {
         final z = target.initialZoom.clamp(current.minZoom, current.maxZoom);
         state = AsyncData(
-          current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z),
+          current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z, digitalZoom: z > 1.01),
         );
         await rampZoomTo(z);
         return 'ok';
@@ -1526,7 +1540,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     if (targetBaseId == activeBaseId) {
       final z = target.initialZoom.clamp(current.minZoom, current.maxZoom);
       state = AsyncData(
-        current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z),
+        current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: z, digitalZoom: z > 1.01),
       );
       if (smoothRamp) {
         await rampZoomTo(z);
@@ -1540,7 +1554,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       final eqZoom = ((target.focalMm / baseLens.focalMm) * baseLens.initialZoom)
           .clamp(current.minZoom, current.maxZoom);
       state = AsyncData(
-        current.copyWith(activeBackLensIndex: optionIndex, zoomLevel: eqZoom),
+        current.copyWith(zoomLevel: eqZoom, digitalZoom: true),
       );
       if (smoothRamp) {
         await rampZoomTo(eqZoom);
@@ -1591,6 +1605,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
         'stabilizationMode': current.stabilizationMode,
+        'gyroflowEnabled': current.gyroflowEnabled,
+        'fixedAngle': current.fixedAngle,
         'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(gradingTarget),
       });
@@ -1626,7 +1642,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
       final latest = state.valueOrNull ?? current;
       state = AsyncData(
-        latest.copyWith(
+        _actualProfile(latest, cfg).copyWith(
           lensDirection: CameraLensDirection.back,
           activeBackLensIndex: optionIndex,
           flashMode: FlashMode.off,
@@ -1723,6 +1739,29 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
   }
 
   // -------------------------------------------------------------- profiles
+
+  CinemaCameraState _actualProfile(CinemaCameraState requested, Map<String, dynamic> cfg) {
+    if (!requested.captureMode.isVideo) return requested.copyWith(digitalZoom: false);
+    final short = (cfg['previewWidth'] as num?)?.toDouble() ?? 0;
+    final long = (cfg['previewHeight'] as num?)?.toDouble() ?? 0;
+    final offSpeed = (cfg['effectiveOffSpeedFps'] as num?)?.toInt() ?? 0;
+    final fps = (cfg['effectiveCaptureFps'] as num?)?.toInt() ?? requested.frameRate.value;
+    final resolution = short <= 0 ? requested.resolution
+        : (long / short - 4 / 3).abs() < 0.05 ? CaptureResolution.openGate4x3
+        : long >= 3800 ? CaptureResolution.uhd4K : CaptureResolution.fullHD;
+    final rate = CaptureFrameRate.fromValue(offSpeed > 0 ? 24 : fps);
+    final fallback = (requested.resolution != resolution && !requested.resolution.isMaxSensor) ||
+        requested.acquisitionFps != fps || requested.offSpeedFps != offSpeed;
+    _refreshAfterConfiguration();
+    return requested.copyWith(
+      resolution: resolution, frameRate: rate, offSpeedFps: offSpeed,
+      digitalZoom: (cfg['zoomLevel'] as num? ?? 1) > 1.01,
+      measuredFps: 0, measuredAngle: 0,
+      sourceBits: (cfg['sourceBits'] as num?)?.toInt(),
+      proControlError: fallback ? 'Camera · ${long.round()}×${short.round()} · $fps fps' : null,
+      clearProControlError: !fallback,
+    );
+  }
 
   /// Highest bitrate the encoder can be pushed to without refusing the file.
   /// The stock plugin writes a very conservative stream, which is why 4K
@@ -1823,6 +1862,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'hiRes48MP': nextHiRes,
         'antiFlicker': current.antiFlickerMode,
         'stabilizationMode': current.stabilizationMode,
+        'gyroflowEnabled': current.gyroflowEnabled,
+        'fixedAngle': current.fixedAngle,
         'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(switched),
       });
@@ -1857,10 +1898,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
       }
 
       final latest = state.valueOrNull ?? switched;
-      final synced = latest.copyWith(
+      final synced = _actualProfile(latest, cfg).copyWith(
         captureMode: nextMode,
-        resolution: nextResolution,
-        frameRate: nextFrameRate,
         hiRes48MP: nextHiRes,
         offSpeedFps: actualOffSpeed,
         isAeAfLocked: false,
@@ -1881,7 +1920,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         clearFocusPoint: true,
       );
       state = AsyncData(synced);
-      await _persistCaptureSettings(nextResolution, nextFrameRate);
+      await _persistCaptureSettings(synced.resolution, synced.frameRate);
       await _reapplyManualControls();
 
       unawaited(
@@ -1943,7 +1982,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
     final clamped = target.clamp(current.minZoom, current.maxZoom);
     if ((clamped - current.zoomLevel).abs() > 0.001) {
-      state = AsyncData(current.copyWith(zoomLevel: clamped));
+      state = AsyncData(current.copyWith(zoomLevel: clamped, digitalZoom: clamped > 1.01));
     }
     if ((clamped - _lastAppliedZoom).abs() < 0.004) return;
 
@@ -1960,7 +1999,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   void selectTone(CinemaTone tone) {
     final current = state.valueOrNull;
-    if (current == null) return;
+    if (current == null || _nativeRecording || current.isRecordingVideo) return;
 
     final next = current.copyWith(
       selectedTone: tone,
@@ -1977,7 +2016,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   void setIntensity(double value) {
     final current = state.valueOrNull;
-    if (current == null) return;
+    if (current == null || _nativeRecording || current.isRecordingVideo) return;
 
     final clamped = value.clamp(0.0, 1.0);
     // A leftover custom-tone draft would otherwise keep the viewfinder on the
@@ -2389,13 +2428,28 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
     }
   }
 
+  void _refreshAfterConfiguration() {
+    Future<void>.delayed(const Duration(milliseconds: 450), () {
+      if (!_disposed) unawaited(refreshStorageInfo());
+    });
+  }
+
   Future<void> refreshStorageInfo() async {
+    if (_disposed) return;
     final info =
         await ref.read(cinemaCameraRepositoryProvider).nativeCameraHealthInfo();
     final current = state.valueOrNull;
     if (_disposed || current == null) return;
+    final data = info.data;
+    final stab = (data['stabilization'] as num?)?.toInt();
     state = AsyncData(
       current.copyWith(
+        sourceBits: (data['sourceBits'] as num?)?.toInt(),
+        measuredFps: (data['measuredFps'] as num?)?.toDouble(),
+        measuredAngle: (data['angle'] as num?)?.toDouble(),
+        exposureLimited: data['limited'] == true,
+        videoStabilizationActive: stab == null ? null : stab > 0,
+        videoStabilizationMode: stab,
         freeStorageMB: info.freeMB > 0 ? info.freeMB : current.freeStorageMB,
         thermalState: info.thermalState,
         droppedFrames: info.droppedFrames,
@@ -2586,6 +2640,8 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         'hiRes48MP': current.hiRes48MP,
         'antiFlicker': current.antiFlickerMode,
         'stabilizationMode': current.stabilizationMode,
+        'gyroflowEnabled': current.gyroflowEnabled,
+        'fixedAngle': current.fixedAngle,
         'geometricDistortion': current.geometricDistortionEnabled,
         'grading': _liveMetalConfigFor(gradingTarget),
       });
@@ -2621,7 +2677,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
       final latest = state.valueOrNull ?? current;
       state = AsyncData(
-        latest.copyWith(
+        _actualProfile(latest, cfg).copyWith(
           lensDirection: targetDirection,
           flashMode: FlashMode.off,
           isAeAfLocked: false,
@@ -2748,7 +2804,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   Future<void> startVideo24fpsRecording() async {
     final current = state.valueOrNull;
-    if (current == null || current.isRecordingVideo || _isSwitchingProfile) {
+    if (current == null || current.isRecordingVideo || _nativeRecording || current.isProcessingVideo || _isSwitchingProfile) {
       return;
     }
 
@@ -2829,9 +2885,9 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         recordingDurationNotifier.value =
             recordingDurationNotifier.value + const Duration(milliseconds: 100);
         ticks++;
-        // Poll storage, thermal state & dropped-frame counter every 3 seconds
+        // Include actual shutter and frame cadence in the recording HUD.
         // during recording so overheat or drop warnings surface live on HUD.
-        if (ticks % 30 == 0) {
+        if (ticks % 10 == 0) {
           unawaited(refreshStorageInfo());
         }
       }
@@ -3008,7 +3064,7 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
 
   Future<void> _abandonInterruptedRecording() async {
     final current = state.valueOrNull;
-    if (current == null || !current.isRecordingVideo) return;
+    if (current == null || (!current.isRecordingVideo && !_nativeRecording)) return;
 
     _recordingTimer?.cancel();
     _writeRecordingStopped();
@@ -3068,6 +3124,17 @@ class CinemaCameraNotifier extends AsyncNotifier<CinemaCameraState>
         isAnamorphic: current.isAnamorphicRatio,
       );
       savedPath = stored.path;
+      final report = await repository.captureInfo(savedPath);
+      final drops = (report['drops'] as num?)?.toInt() ?? 0;
+      final counters = report['counters'];
+      final gaps = counters is Map ? counters['ptsGaps'] ?? 0 : 0;
+      final audio = counters is Map ? counters['audioDrop'] ?? 0 : 0;
+      if (report['hasAudio'] == false && current.timelapseInterval <= 0 && current.offSpeedFps == 0) {
+        warning = AppStrings.tSys('No audio track', 'Trek audio tidak tersedia');
+      }
+      if (drops > 0 || gaps != 0 || audio != 0) {
+        warning = [if (warning != null) warning, 'DROP $drops · PTS gaps $gaps · Audio $audio'].join(' · ');
+      }
     } catch (error) {
       warning = 'Gallery save failed: ${_describeError(error)}';
     }

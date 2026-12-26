@@ -253,49 +253,29 @@ void main() {
       expect(restored.frameCustomText, 'WISNU SASTRA');
     });
 
-    test('v3.8 Anti-Flicker 50Hz/60Hz defaults & 172.8/180 shutter targets', () {
-      const source = CinemaTonesPresetSource();
-      final tones = source.getHollywoodTones();
-      final state50 = CinemaCameraState(
+    test('180 degrees uses sensor cadence separately from anti-flicker', () {
+      final tones = const CinemaTonesPresetSource().getHollywoodTones();
+      final camera = CinemaCameraState(
         tones: tones,
         selectedTone: tones.first,
-        frameRate: CaptureFrameRate.fps24,
-        manualExposureEnabled: true,
-        shutterSeconds: 1.0 / 50.0,
+        captureMode: CinemaCaptureMode.video24fps,
+        fixedAngle: true,
       );
-      expect(state50.antiFlickerMode, '50hz');
-      expect(state50.antiFlickerLabel, '50Hz');
-      expect(state50.target180ShutterSeconds, closeTo(1.0 / 50.0, 1e-6));
-      expect(state50.is180ShutterLocked, isTrue);
-
-      final state60 = state50.copyWith(
-        antiFlickerMode: '60hz',
-        shutterSeconds: 1.0 / 48.0,
-      );
-      expect(state60.antiFlickerLabel, '60Hz');
-      expect(state60.target180ShutterSeconds, closeTo(1.0 / 48.0, 1e-6));
-      expect(state60.is180ShutterLocked, isTrue);
-
-      final state30 = state50.copyWith(
-        frameRate: CaptureFrameRate.fps30,
-        shutterSeconds: 1.0 / 50.0,
-      );
-      expect(state30.target180ShutterSeconds, closeTo(1.0 / 50.0, 1e-6));
-      expect(state30.is180ShutterLocked, isTrue);
-
-      final state60fps50hz = state50.copyWith(
-        frameRate: CaptureFrameRate.fps60,
-        shutterSeconds: 1.0 / 100.0,
-      );
-      expect(state60fps50hz.target180ShutterSeconds, closeTo(1.0 / 100.0, 1e-6));
-      expect(state60fps50hz.is180ShutterLocked, isTrue);
-
-      final state30fps60hz = state60.copyWith(
-        frameRate: CaptureFrameRate.fps30,
-        shutterSeconds: 1.0 / 60.0,
-      );
-      expect(state30fps60hz.target180ShutterSeconds, closeTo(1.0 / 60.0, 1e-6));
-      expect(state30fps60hz.is180ShutterLocked, isTrue);
+      expect(camera.antiFlickerMode, '50hz');
+      expect(camera.is180ShutterLocked, isTrue);
+      expect(camera.copyWith(manualExposureEnabled: true).is180ShutterLocked, isFalse);
+      expect(CaptureFrameRate.fromValue(25), CaptureFrameRate.fps25);
+      for (final fps in CaptureFrameRate.values) {
+        for (final mains in ['50hz', '60hz', 'off']) {
+          final s = camera.copyWith(frameRate: fps, antiFlickerMode: mains);
+          expect(s.target180ShutterSeconds, closeTo(0.5 / fps.value, 1e-8));
+        }
+      }
+      for (final rate in [60, 120]) {
+        final slow = camera.copyWith(offSpeedFps: rate);
+        expect(slow.frameRate.value, 24);
+        expect(slow.target180ShutterSeconds, closeTo(0.5 / rate, 1e-8));
+      }
     });
   });
 }

@@ -18,6 +18,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test native recording policy
+        run: |
+          swiftc ios/Runner/MotionPolicy.swift ios/RunnerTests/MotionPolicyChecks.swift -o "$RUNNER_TEMP/check-motion"
+          "$RUNNER_TEMP/check-motion"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
